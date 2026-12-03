@@ -140,8 +140,8 @@
     "version": "6.13.0"
   },
   "framework-issue": {
-    "hash": "3e2f85ca0b26d9aaf4d2642d67fba5de332f9c4333f70a7bb1f84f75fe01d741",
-    "version": "2.12.2"
+    "hash": "c2a6d52831da95787991921d8c1ed8274544bf1c7f3e5d53d74b9b111e85ce28",
+    "version": "2.13.1"
   },
   "frontend-with-playwright": {
     "hash": "ad1fe212e2477aa753fae1f6d95cbb5573c3d65506908029d82b68dc152cccb3",
