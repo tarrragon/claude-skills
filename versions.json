@@ -120,8 +120,8 @@
     "version": "1.1.1"
   },
   "error-pattern": {
-    "hash": "899ef97d82cc776345779efd246d0699870f2ce28a7f102c4c48ddb2cd0a9c67",
-    "version": "1.10.0"
+    "hash": "0a785a88c9307ab476acc809a22ef20b5b89938169a8108bdd0be27d1730a2fb",
+    "version": "1.13.0"
   },
   "event-flow-arbitration-design": {
     "hash": "07519a9ccb2a03907e080241668cb360ffedc4e4320c9265850afb49bdff7f7f",
