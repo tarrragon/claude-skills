@@ -123,6 +123,10 @@
     "hash": "238f4105500c9ef73e25e322eb5592b256c0f9bfcf70d7381d3567b1386ebea2",
     "version": "1.1.2"
   },
+  "domain-modeling": {
+    "hash": "5da5be26694472b0f666baca9cb294dab9c489b8c7d458eaf9fbbf32f7e0691f",
+    "version": "1.0.0"
+  },
   "error-pattern": {
     "hash": "3910ca10af6b58da0449ded9f7c8814bade715ef7236ae1489811afc5af2bdcc",
     "version": "1.13.1"
