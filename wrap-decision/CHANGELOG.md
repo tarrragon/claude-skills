@@ -1,6 +1,8 @@
 # wrap-decision 版本紀錄
 
-新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
+新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
+
+**Version**: 2.25.1 — 文件：CHANGELOG 開頭句的版號規則改指 `skill-design-guide` skill 的〈版號規則：合併時才取號〉（原指向的「專案的 skill 同步規範」不存在）。skill 內容不變。
 
 **Version**: 2.25.0 — `source-verification.md`〈案例：程式內建分類樹的名稱錯誤與核對〉的事實改正：來源之間寫法不同的 6 處，比對的是新樹與維基百科，不是綱目表與維基百科（757–759 在綱目表與維基百科都合列成一條，差異來自新樹取了詳表的逐號類名）。
 
