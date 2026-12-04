@@ -268,8 +268,8 @@
     "version": "1.4.0"
   },
   "tech-debt-capture": {
-    "hash": "955996dd81f01d8a76206329b37c5cf3f232a003dd947993110c210473fb6ba0",
-    "version": "1.1.0"
+    "hash": "b4794f12f7abdb57304987d0d6604c2483582a2cab13ece5ad25bc50b4c4670e",
+    "version": "1.1.1"
   },
   "test-assertion-design": {
     "hash": "8c5c791f1f42d1d690b0d54264c611ea89e67c9d440405f14e3800b94e34ec46",
