@@ -55,6 +55,10 @@
     "hash": "2c8b5defdc56acdc05a9dc897011aedeeca20558c0cc937078b111d9f0888e5a",
     "version": "1.3.0"
   },
+  "code-quality": {
+    "hash": "a319c995cc324ce2396cebe8ae1920cb6934a7dc65c577a314cfbf1842a9c09e",
+    "version": "1.3.0"
+  },
   "cognitive-load-assessment": {
     "hash": "0b7f9f37eb4edc6497f8c8033cbbefdb39556d8f4eab439766eef0fd6e56e6a4",
     "version": "2.1.4"
