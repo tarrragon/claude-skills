@@ -99,6 +99,10 @@
     "hash": "f614c621b260ed181de734d4dfecdf3f955160f08b336d73147be83fe5440389",
     "version": "1.1.0"
   },
+  "data-analysis-reporting": {
+    "hash": "6f35ae68788c0bea33f90b95384d099747a14dab451b1608bd5f241ab341fc85",
+    "version": "1.1.0"
+  },
   "data-extraction": {
     "hash": "f8c5768ff4df9603923484a835c13d1ea900b8215e7f7b8ed92ff5941ee8e9f2",
     "version": "1.0.1"
