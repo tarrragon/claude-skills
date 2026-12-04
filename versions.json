@@ -180,8 +180,8 @@
     "version": "1.1.0"
   },
   "multi-round-review": {
-    "hash": "125a7869b88dee34370702d38159ee2f1c9e931b72ea712e2ff96c2fdf9c0e6a",
-    "version": "2.62.0"
+    "hash": "dacf8836c5db8ddec6ee802cc8fd8d4c9461b44268974da5c67ea32938cf372c",
+    "version": "2.62.1"
   },
   "multi-session-orchestration": {
     "hash": "4349bede9d324a735cd0bdc1f49ac8b43bd96586a0e52879e23d1189132311b9",
