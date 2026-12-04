@@ -308,8 +308,8 @@
     "version": "1.12.1"
   },
   "wrap-decision": {
-    "hash": "4c2238a6b7067d7f4215a60e2512e62e41880efe2d048e032e8289026acef438",
-    "version": "2.25.0"
+    "hash": "365f331b632ed784277192c2a4573c9ab0c329cfde04a2a595bb13b98e09bb62",
+    "version": "2.25.1"
   },
   "zellij": {
     "hash": "4bd7fb435593c35ca9ceb357892d12e48e2891854d2019c87d63f472cd87c345",
