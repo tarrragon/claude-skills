@@ -144,8 +144,8 @@
     "version": "2.14.0"
   },
   "frontend-with-playwright": {
-    "hash": "ad1fe212e2477aa753fae1f6d95cbb5573c3d65506908029d82b68dc152cccb3",
-    "version": "0.7.0"
+    "hash": "1d31d8736acf7495a5797e3be4cf7f56afffe7637e77c0e958c5e078fc6fb070",
+    "version": "0.7.1"
   },
   "golden-path-validation": {
     "hash": "c761394594d71bc1d2af6651400a1afa9a849dae4608778d1548ce8a1b6a4687",
