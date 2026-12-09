@@ -295,6 +295,10 @@
     "hash": "bbefd894dc3da198c9e33ccb207989664d4fce054a6e7b067167e73ce0092bdf",
     "version": "2.55.5"
   },
+  "ui-first-development": {
+    "hash": "419b6becc2ea4862ba6ff12f04c3f8bd39b9d210995bf7ee3395eebce5b30c69",
+    "version": "1.2.0"
+  },
   "ux-design-evaluation": {
     "hash": "036c4cd46a7b6fabde18ed0eb1cb70674d639dc58fa24230a1be5d5e908da7aa",
     "version": "1.24.1"
