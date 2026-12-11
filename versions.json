@@ -132,8 +132,8 @@
     "version": "1.0.0"
   },
   "error-pattern": {
-    "hash": "3910ca10af6b58da0449ded9f7c8814bade715ef7236ae1489811afc5af2bdcc",
-    "version": "1.13.1"
+    "hash": "90db0df52718f0ede3fcfce488fd62ef043513a1ad17ae221b4416e28b90bf58",
+    "version": "1.13.2"
   },
   "event-flow-arbitration-design": {
     "hash": "104c0d889b613df37686135bf4fb6e7ba84591ea1d3a1823d575d872e7643c80",
