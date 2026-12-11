@@ -208,8 +208,8 @@
     "version": "1.9.0"
   },
   "parallel-evaluation": {
-    "hash": "cb49c8dd8f4825d99a72dd15a86e8f978d72b50aec750f32e28f3a8ab94272c4",
-    "version": "1.3.3"
+    "hash": "494f57906e9f21192240cd6a5401e5dc32b52d2523e597dad49c9aa329f9967e",
+    "version": "1.4.0"
   },
   "pre-fix-eval": {
     "hash": "28330ffda9aa2bc219ee301b3151c4d365543331200b63c4f0f746245b4cf406",
