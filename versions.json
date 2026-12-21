@@ -224,8 +224,8 @@
     "version": "1.7.1"
   },
   "requirement-protocol": {
-    "hash": "1479a639506e3f8451c0f60641c1231d1c5e49644a028b6056d994215cd99494",
-    "version": "0.9.1"
+    "hash": "f739139af6c13f89cd6ecb753ff658e3da7cf9cd4744472c83da14cc31d9fed4",
+    "version": "0.10.0"
   },
   "saas-tech-selection": {
     "hash": "745010105e70a14d44981c15c2d8d09c1f666e6d4c9c3ca5a9740a051b20b190",
