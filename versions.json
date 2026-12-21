@@ -140,8 +140,8 @@
     "version": "1.2.1"
   },
   "evidence-driven-bugfix": {
-    "hash": "9bb3606ac66b93d0e5265bb8b3c213b5a575981f48e75c6a46ee7a989268d32a",
-    "version": "2.2.2"
+    "hash": "ea29a0cae82829ce1788e6dae17486343aa647317f0b0f0451dcd347626be734",
+    "version": "2.3.0"
   },
   "flutter-device-verification": {
     "hash": "44e135411dca1f52cde50c08229a57b6a15f16966435b3944a39826eb940b4d1",
