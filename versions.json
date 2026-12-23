@@ -76,8 +76,8 @@
     "version": "1.2.0"
   },
   "continuous-learning": {
-    "hash": "754185602d348779cec62d72549c5f6cdeba6c081d4eed83874d726b89d1dcf5",
-    "version": "4.4.0"
+    "hash": "7dea82dd184f4235deaaa9dfeccd1a73e06ddfd06607cdaf45d7e9d7c3ac983c",
+    "version": "4.4.1"
   },
   "dart-comment-traceability": {
     "hash": "0c50aefbb6b655e40ca030e24735b67e766c02d2405987e372c6e38475cad777",
