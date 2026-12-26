@@ -92,8 +92,8 @@
     "version": "2.1.0"
   },
   "dart-style-guardian": {
-    "hash": "855b9a865de6dc2ea8948f613b2a3d0014cc268d61ffa06aa3035112ccc7436e",
-    "version": "1.16.0"
+    "hash": "796542624fefcaacb8324cb7155015c4ceb8d8c70d50b9e5bc4fc8570b95ac62",
+    "version": "1.16.1"
   },
   "dart-test-async-guardian": {
     "hash": "82fc61270ae6e3b5f860f0b9aa328ce7dd8759894ca15a3a0023edff79d89ed8",
