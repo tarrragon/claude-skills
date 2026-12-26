@@ -152,8 +152,8 @@
     "version": "6.13.1"
   },
   "framework-issue": {
-    "hash": "165ffe233d70de6fa05a15e7a7b4de00835e4d863f0196e1f77b4bb32d2fecf2",
-    "version": "2.14.2"
+    "hash": "87640b28995b067e3bb3cb6987c5a1ed15927cdb033708bba27471a61221728e",
+    "version": "2.14.3"
   },
   "frontend-with-playwright": {
     "hash": "1d31d8736acf7495a5797e3be4cf7f56afffe7637e77c0e958c5e078fc6fb070",
