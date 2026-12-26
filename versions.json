@@ -324,8 +324,8 @@
     "version": "1.13.3"
   },
   "wrap-decision": {
-    "hash": "09e05fe8fb9a8fd75af2429459e8aa3c0791b448166282c09a7b03e86c0c1444",
-    "version": "2.26.0"
+    "hash": "e2de6a23fb35ddc65f67024b2355f9783ce1ee328febdb6ac72027d57de8c56d",
+    "version": "2.26.1"
   },
   "zellij": {
     "hash": "cf54d5b525a71930b20719e507eda2524b44b1dfde0196f77a8b0ae1123cb8d6",
