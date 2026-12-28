@@ -4,7 +4,7 @@ description: "Use this skill whenever the user needs to check or set up developm
 argument-hint: "<subcommand>"
 allowed-tools: Bash(project-init *), Read, Write, Edit
 metadata:
-  version: 1.7.2
+  version: 1.8.0
 ---
 
 # Project Init Tool v1.0
@@ -61,6 +61,7 @@ project-init --version
 
 ```bash
 project-init check
+project-init check --problems-only  # 只列狀態不是 [OK] 的區段與總結，結束碼相同
 ```
 
 **輸出範例**：

@@ -2,6 +2,11 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`project_init/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.8.0（2026-12-28）— 本版變更：
+
+- **列出沒有進版控的專案宣告檔**（tarrragon/claude#220）：SessionStart 的 gitignore 檢查與 `project-init onboard` 列出被忽略或未追蹤的專案宣告檔（`merge-gate.yaml`、`hook-registry.yaml`、`sync-base.json` 等）與各自會失效的功能。原本沒有待辦的專案，若有宣告檔沒進版控，`project-init onboard` 的結束碼會由 0 變 1。
+- **SessionStart 例行輸出縮減**：待整合觀測改為每個落後區段一行加新觀測則數與查詢命令；閒置代理人依歸屬分組，每組兩行；註冊覆蓋檢查全部正常時只印一行，且不再把 skill hooks 下的輔助模組（無 shebang、無 `__main__`）列為未註冊；`project-init check` 新增 `--problems-only`，環境檢查 hook 以此只帶出非 [OK] 區段。判定與結束碼不變。
+
 **Version**: 1.7.2（2026-12-26）— 本版變更：
 
 - **adopt 不再遺失既有 sync-preserve.yaml 的項目**：改用與 sync-pull 相同的解析，inline flow 清單（`preserve: [a, b]`）可讀到；需要引號的項目寫回時加引號。檔案解析不了（`preserve` 不是清單、含非字串項目、YAML 語法錯誤、缺 `preserve` 鍵、非 UTF-8、讀取失敗）時，在安裝框架檔之前中止，結束碼 1，不改任何檔。改寫後項目後的行尾註解不保留。

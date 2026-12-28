@@ -66,7 +66,7 @@ def main() -> int:
     # 派發到子指令
     try:
         if args.command == "check":
-            result = run_check(project_root)
+            result = run_check(project_root, problems_only=args.problems_only)
             return 0 if result.all_ok else 1
         elif args.command == "onboard":
             result = run_onboard(project_root)
@@ -121,9 +121,14 @@ def _create_parser() -> argparse.ArgumentParser:
     )
 
     # check 子指令
-    subparsers.add_parser(
+    check_parser = subparsers.add_parser(
         "check",
         help="掃描環境狀態（唯讀檢查，不修改任何東西）",
+    )
+    check_parser.add_argument(
+        "--problems-only",
+        action="store_true",
+        help="只列狀態不是 [OK] 的區段與總結",
     )
 
     # onboard 子指令
