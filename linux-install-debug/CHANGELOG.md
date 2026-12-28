@@ -2,6 +2,10 @@
 
 新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
 
+**Version**: 1.21.1（2026-12-28）— 本版變更：
+
+- **收入四支 skill 並縮短說明**：自發佈庫 `tarrragon/claude-skills` 收入 `chrome-extension-playwright-testing`（不經使用者瀏覽器驗證 Chrome 擴充功能）、`team-design-evaluation`（評估團隊或代理人編制）、`golden-path-validation`（派代理人在乾淨環境實際執行安裝指引）、`linux-install-debug`（Linux 安裝驗證與系統診斷）。`description` 都縮到 250 字元以內；`linux-install-debug` 另寫明會改動系統的命令由使用者執行。
+
 **Version**: 1.21.0 — 「鎖屏」依所指改成台灣用語：畫面寫鎖定畫面，功能與動作寫螢幕鎖定，Hyprlock 這類程式寫螢幕鎖定程式。
 
 **Version**: 1.20.4 — 多輪審查 Round 4 修正：共用帳號改成輪替憑證後結束該帳號全部互動工作階段（逐個辨認離職者的 sshd 行程做不到）；撤銷與結束的順序改成最後一次結束排在撤銷生效之後、正在造成損害時先結束一次；刪掉登記失敗時跳過步驟的規則；remote-access 的「重建後必定撞到警告」改成依 ID 是否改變。

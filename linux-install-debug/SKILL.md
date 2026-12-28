@@ -1,23 +1,9 @@
 ---
 name: linux-install-debug
-description: >
-  安裝一台新 Linux（VM 或實機）或診斷 Linux / macOS 系統問題時的標準化診斷協議。核心紀律是
-  讀權威狀態、不靠肉眼猜表象：先定平台座標（發行版 / 架構 / 套件管理器），再依症狀查對應的
-  權威來源。涵蓋 SSH 連不上、終端機亂碼、服務 failed 或 restart loop、進程活著但子系統死、
-  權限被拒、套件管理器失敗、磁碟滿與檔案系統唯讀、音訊無聲、VT 黑畫面、被 OOM 殺掉，以及把
-  失敗變成推播告警。Triggers: 裝 Linux, 新 VM, 首次開機驗證, ssh 連不上, connection refused,
-  connection timeout, 終端機亂碼, systemctl status, journalctl, 服務 failed, restart loop,
-  進程活著但沒反應, pgrep 騙人, permission denied, EACCES, operation not permitted,
-  command not found, unable to locate package, dpkg lock, pacman db lock, partial upgrade,
-  unbound variable, shell script 可攜, bash 3.2, timeout 找不到, 容器沒有 sudo,
-  keyring 過期, PATH 沒吃到, load 很高, swap 滿, etcd 逾時, 磁碟滿, 檔案系統唯讀, OOM, exit 137, dmesg, 黑畫面, getty,
-  chvt, 沒聲音, wpctl, DNS 解析不了, 機器沒回應, 服務告警, OnFailure, ntfy, 心跳監控,
-  host key changed, REMOTE HOST IDENTIFICATION HAS CHANGED, GCP IAP, Identity-Aware Proxy, IAP tunnel, IAP 4033, IAP 4003, failed to connect to backend, OS Login,
-  離職撤銷工作階段, loginctl terminate-user,
-  linux install, linux debug, systemd, authoritative state.
+description: "安裝新 Linux（VM 或實機）或診斷 Linux、macOS 系統問題：先定平台，再讀症狀對應的權威狀態。Triggers: 裝 Linux, 新 VM, ssh 連不上, host key changed, 終端機亂碼, journalctl, 服務 failed, restart loop, permission denied, dpkg lock, pacman db lock, load 很高, 磁碟滿, 檔案系統唯讀, OOM, exit 137, 黑畫面, 離職撤銷工作階段."
 license: MIT
 metadata:
-  version: 1.21.0
+  version: 1.21.1
   category: ops-diagnostics
 ---
 
@@ -63,6 +49,10 @@ command -v pacman apt-get dnf brew   # 哪個套件管理器在場
 2. **定位權威來源**：這件事的權威狀態記在哪（用下表對照）。
 3. **用對工具讀它**：讀權威來源，不是讀畫面 / 終端機殘影。
 4. **權威跟表象矛盾時信權威**：矛盾點通常就是原本會猜錯的地方。
+
+## 會改動系統的命令：由使用者執行
+
+本 skill 的診斷命令多數只讀取狀態。刪除鎖檔或主機金鑰紀錄、結束行程或工作階段、停用服務、安裝套件、改設定檔、變更帳號權限或憑證、在遠端或雲端建立與刪除資源、把資料送到外部服務這類命令，先說明判斷依據與影響範圍並列出完整命令，由使用者決定並執行。使用者明確要求代為執行時才執行，對象限於使用者指定的主機、帳號與服務。
 
 ## 權威來源速查表
 
