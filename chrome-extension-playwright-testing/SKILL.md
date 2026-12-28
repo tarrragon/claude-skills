@@ -1,8 +1,8 @@
 ---
 name: chrome-extension-playwright-testing
-description: 不經使用者瀏覽器，用 Playwright 驗證 Chrome 擴充功能（MV3）：全新載入建置、讓 content script 注入本機頁、讀與停 service worker、接住擴充功能頁觸發的下載、用假 chrome API 渲染 popup 與擴充功能頁各狀態、瀏覽器的關閉與殘留；專案用 Puppeteer 時指定 Chrome for Testing 在 headless 載入。觸發：測擴充功能、popup 或擴充功能頁截圖、亮暗模式截圖、content script 驗證、Puppeteer 載入擴充功能、headless 載入擴充功能、匯出檔下載。
+description: 不經使用者瀏覽器，用 Playwright 驗證 Chrome 擴充功能（MV3）：全新載入建置、讓 content script 注入本機頁、停 service worker、接住下載、用假 chrome API 渲染 popup 各狀態；專案用 Puppeteer 時在 headless 載入。觸發：測擴充功能、popup 或擴充功能頁截圖、亮暗模式截圖、content script 驗證、Puppeteer 載入擴充功能、headless 載入擴充功能、匯出檔下載。
 metadata:
-  version: 1.3.0
+  version: 1.3.1
   portable: true
 ---
 

@@ -1,5 +1,9 @@
 # Changelog
 
+**Version**: 1.3.1（2026-12-28）— 本版變更：
+
+- **收入四支 skill 並縮短說明**：自發佈庫 `tarrragon/claude-skills` 收入 `chrome-extension-playwright-testing`（不經使用者瀏覽器驗證 Chrome 擴充功能）、`team-design-evaluation`（評估團隊或代理人編制）、`golden-path-validation`（派代理人在乾淨環境實際執行安裝指引）、`linux-install-debug`（Linux 安裝驗證與系統診斷）。`description` 都縮到 250 字元以內；`linux-install-debug` 另寫明會改動系統的命令由使用者執行。
+
 **Version**: 1.3.0 — `references/loading-and-markers.md`〈全新載入一份建置〉補 Puppeteer 的寫法：另寫暫存腳本（改專案的 E2E 設定先問），`executablePath` 從 `executablePath()` 取 Chrome for Testing（`channel: 'chromium'` 用的就是它；macOS 的字面路徑只當例子，Playwright 升級會刪舊資料夾），`headless: true` 載入得了擴充功能（實測 Puppeteer 22.15、chromium-1217；19 到 21 版寫 `headless: 'new'`），`waitForTarget` 只取 `chrome-extension://` 的 service worker，15 秒內拿到就是載入得了，沒有 service worker 的擴充功能改開擴充功能頁確認；不指定 `userDataDir`，讓 Puppeteer 自己建、自己刪暫存 profile；Puppeteer 找不到 Chrome 時丟錯，退回品牌版 Chrome 只發生在專案自己寫了退回路徑時。〈開啟擴充功能頁〉補接住頁面觸發的下載：每一次下載建新的空目錄（絕對路徑）並重送 CDP `Browser.setDownloadBehavior`（只換目錄不重送，檔案存進舊目錄），每 200 毫秒輪詢、30 秒逾時，只有 `.crdownload` 時繼續等，另建 browser context 時帶它的 id；Playwright 改用 `waitForEvent('download')` 加 `saveAs`。SKILL.md〈限制〉補 Puppeteer 的實測，description 與路由表補 Puppeteer 與下載。執行檔的名字統一成「Playwright 下載的 Chromium（Chrome for Testing）」。來源：一個擴充功能專案既有的 Puppeteer E2E 一律開視窗跑，註解寫 MV3 不能在 headless 載入；改成指定 Chrome for Testing 之後在 headless 跑通了匯入、編輯與匯出的整段流程。
 
 **Version**: 1.2.0 — `references/popup-state-rendering.md` 新增〈亮色與暗色模式〉（popup 與其他擴充功能頁都適用）：建立分頁時帶 `colorScheme` 或在 `goto` 之前 `page.emulateMedia` 切模式，各截一次（`goto` 之後才切時，只在載入時讀一次 `matchMedia` 的腳本停在舊模式）；用 `getComputedStyle` 核對該換色的元素換了、不隨模式換色的元素沒變，讀到透明時往上讀不透明的祖先（漸層、圖片、半透明與脫離文件流的元素改看截圖），讀回的格式依寫法而不同；暗色只套部分範圍的頁面另查範圍邊界（文字色停在亮色、對話框沒帶範圍屬性、原生控制項沒跟 `color-scheme`），對話框打開之後再讀一次。〈切到每一個狀態〉第 1 步指向這一節。SKILL.md 路由表與觸發詞補亮暗模式。
