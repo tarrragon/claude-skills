@@ -327,13 +327,49 @@ def test_reply_accepts_good_source(env, source):
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("body", ["", "  \n\t "])
+@pytest.mark.parametrize(
+    "body",
+    [
+        "",
+        "  \n\t ",
+        pytest.param("\u200b", id="zero-width-space"),
+        pytest.param("\u200e", id="left-to-right-mark"),
+        pytest.param("\u2061", id="function-application"),
+        pytest.param("\ufe0f", id="variation-selector"),
+        pytest.param("\u0301", id="combining-mark"),
+        pytest.param(" \u200b\n\u2060\t", id="blank-and-zero-width"),
+    ],
+)
 def test_reply_rejects_blank_body(env, body):
     record_submission(env)
     result = run(env, "reply", "7", "--source", "docs/bench.csv", "--body", body)
     assert result.returncode == 1
     assert "拒回覆：回覆內容是空的" in result.stderr
     assert gh_calls(env) == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param(".", id="punctuation"),
+        pytest.param("\U0001F44D", id="emoji"),
+        pytest.param("已\u200b更正", id="text-with-zero-width"),
+    ],
+)
+def test_reply_accepts_visible_body(env, body):
+    record_submission(env)
+    result = run(env, "reply", "7", "--source", "docs/bench.csv", "--body", body)
+    assert result.returncode == 0, result.stderr
+
+
+def test_reply_accepts_hard_linked_source(env):
+    """固定現況：repo 內的硬連結就是一般檔，即使另一個路徑在 repo 外也放行。"""
+    record_submission(env)
+    outside = env["tmp"] / "outside.csv"
+    outside.write_text("n,ms\n", encoding="utf-8")
+    os.link(outside, env["repo"] / "docs" / "hard_link.csv")
+    result = run(env, "reply", "7", "--source", "docs/hard_link.csv", "--body", "已更正數字")
+    assert result.returncode == 0, result.stderr
 
 
 @pytest.mark.parametrize(
@@ -346,6 +382,23 @@ def test_reply_rejects_blank_body(env, body):
         pytest.param("plain-dir", False, [], "已更正", 1, "無法判定來源專案名", id="no-git-unspecified"),
         pytest.param("plain-dir", False, ["--project-name", "my-shop"], "已更正", 0, "",
                      id="no-git-specified"),
+        # 固定現況：不在 git repo 時目錄名不當成專案名，以指定的名稱為準
+        pytest.param("plain-dir", False, ["--project-name", "my-shop"], "在 plain-dir 更正", 0, "",
+                     id="no-git-dirname-in-body"),
+        pytest.param("plain-dir", False, ["--project-name", ""], "已更正", 1, "無法判定來源專案名",
+                     id="no-git-empty-name"),
+        pytest.param("app", True, ["--project-name", ""], "已更正", 1, "為單一詞", id="single-word-empty-name"),
+        pytest.param("app", True, ["--project-name", "  "], "已更正", 1, "為單一詞", id="single-word-blank-name"),
+        pytest.param("app", True, ["--project-name", "\u200b"], "已更正", 1, "為單一詞",
+                     id="single-word-zero-width-name"),
+        pytest.param("app", True, ["--project-name=--"], "已更正", 1, "為單一詞",
+                     id="single-word-symbol-name"),
+        pytest.param("app", True, ["--project-name", "", "--project-name", "my-shop"], "已更正", 0, "",
+                     id="single-word-empty-plus-valid-name"),
+        pytest.param("my-app", True, ["--project-name", ""], "已更正", 0, "", id="multi-word-empty-name"),
+        pytest.param("app", True, ["--project-name", "書庫"], "在書庫更正", 1, "[來源專案名]",
+                     id="non-ascii-name-leak"),
+        pytest.param("app", True, ["--project-name", "書庫"], "已更正", 0, "", id="non-ascii-name-clean"),
     ],
 )
 def test_reply_project_name_resolution(env, repo_name, git, extra, body, code, message):

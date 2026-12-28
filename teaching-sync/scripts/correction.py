@@ -32,6 +32,7 @@ from submit_material import (
     build_scan_rules,
     gh,
     git_output,
+    has_visible_text,
     preflight_gh,
     resolve_project_names,
     run_tool,
@@ -228,7 +229,7 @@ def cmd_reply(root: Path, number: int, source: str, body: str, project_names: li
     if number not in submissions:
         log(f"拒回覆：#{number} 不在本專案票面的送件紀錄中")
         return EXIT_REJECTED
-    if not body.strip():
+    if not has_visible_text(body):
         log("拒回覆：回覆內容是空的")
         return EXIT_REJECTED
     problem = check_source(root, source)

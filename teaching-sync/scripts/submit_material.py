@@ -214,6 +214,11 @@ def normalize_for_scan(text: str) -> str:
     return _ZERO_WIDTH_RE.sub("", unicodedata.normalize("NFKC", text))
 
 
+def has_visible_text(text: str) -> bool:
+    """有任一個字母、數字、標點或符號時為 True；只有空白、控制、格式字元與組合符時為 False。"""
+    return any(unicodedata.category(char)[0] in "LNPS" for char in text)
+
+
 def name_tokens(name: str) -> list[str]:
     """把專案名依分隔符與駝峰拆成小寫詞：acme-shop、acme_shop、AcmeShop 都得到 [acme, shop]。"""
     tokens = []
@@ -227,10 +232,16 @@ def is_single_word(name: str) -> bool:
 
 
 def project_name_pattern(name: str) -> re.Pattern | None:
-    """多詞名稱以任意分隔比對各詞序列；單一詞以 ASCII 詞界比對，避免擋到含該字串的其他詞。"""
+    """多詞名稱以任意分隔比對各詞序列；單一詞以 ASCII 詞界比對，避免擋到含該字串的其他詞。
+
+    沒有英數詞的名稱（例如中文）照字面比對；連字母與數字都沒有時回傳 None，代表無從比對。
+    """
     tokens = name_tokens(name)
     if not tokens:
-        return None
+        literal = normalize_for_scan(name).strip()
+        if not any(char.isalnum() for char in literal):
+            return None
+        return re.compile(re.escape(literal), re.IGNORECASE)
     if len(tokens) == 1:
         return re.compile(r"(?<![A-Za-z0-9])" + re.escape(tokens[0]) + r"(?![A-Za-z0-9])", re.IGNORECASE)
     return re.compile(_NAME_SEPARATOR.join(re.escape(token) for token in tokens), re.IGNORECASE)
@@ -270,7 +281,9 @@ def resolve_project_names(cwd: Path, material: Path, explicit: list[str]) -> tup
       該 repo 的名稱一併收進掃描
     - 自動偵測到的單一詞名稱（app、api、claude）無法與一般用字區分：未指定 --project-name
       即拒送並要求指定；指定後不再自動套用這些單一詞
+    - 指定的值無從比對（空字串、空白、只有符號）時視為未指定
     """
+    explicit = [name for name in explicit if project_name_pattern(name) is not None]
     problems = []
     names = detect_project_names(cwd)
     material_dir = material.resolve().parent

@@ -461,6 +461,32 @@ def test_explicit_short_name_uses_word_boundary(short_env):
     assert submit(short_env, allowed, "--dry-run", "--project-name", "api").returncode == 0
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param("", id="empty"),
+        pytest.param("  ", id="blank"),
+        pytest.param("\u200b", id="zero-width"),
+        pytest.param("--", id="symbol-only"),
+    ],
+)
+def test_unusable_project_name_counts_as_unspecified(short_env, value):
+    result = submit(short_env, CLEAN_MATERIAL, f"--project-name={value}")
+    assert result.returncode == 1, result.stderr
+    assert "為單一詞" in result.stderr
+    assert gh_calls(short_env) == []
+
+
+def test_non_ascii_project_name_is_scanned(env):
+    """E1：同一材料含與不含中文專案名，一拒一放。"""
+    leaking = CLEAN_MATERIAL.replace("說明。", "說明。在書庫發生。")
+    blocked = submit(env, leaking, "--dry-run", "--project-name", "書庫")
+    allowed = submit(env, CLEAN_MATERIAL, "--dry-run", "--project-name", "書庫")
+    assert blocked.returncode == 1
+    assert "[來源專案名] 書庫" in blocked.stderr
+    assert allowed.returncode == 0, allowed.stderr
+
+
 # --- 3.10.0-W1-506：Action 觸發字樣、佔位值、身分欄位與 email 邊界 ---
 
 

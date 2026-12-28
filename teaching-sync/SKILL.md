@@ -3,7 +3,7 @@ name: teaching-sync
 description: "實作端 → blog 的經驗送件：撞牆、設計時的教學缺口、blog 端要求的實作驗證，一律去專案細節寫成材料，送到公開 blog issue，並回覆 blog 端的更正留言；不直接修改 blog repo。觸發詞：teaching-sync、教學同步、撞牆記錄、challenge、教學缺口、blog sync、blog 送件、經驗回饋 blog、blog 更正。Use when: 實作撞牆、教學覆蓋不足、經驗值得寫成 blog 材料、blog 端要求實作驗證、blog 端回報材料有誤。"
 license: MIT
 metadata:
-  version: 3.2.1
+  version: 3.2.2
   category: knowledge-management
 ---
 
@@ -61,8 +61,8 @@ metadata:
 
 | 關卡 | 檢查內容 |
 |------|---------|
-| 來源專案名判定 | 材料位於 cwd 以外的 repo，或自動偵測到的名稱是單一詞（如 `app`、`claude`，無法與一般用字區分）時，須以 `--project-name` 指定來源專案名；實際收集到的名稱印在 stderr |
-| 機械掃描 | 全文經 NFKC 正規化（全形轉半形）並移除零寬字元後比對，跨行亦可命中。來源專案名（git toplevel 目錄名、主 checkout 目錄名、origin remote 的 repo 名，另可用 `--project-name` 追加；多詞名稱依分隔符與駝峰拆詞，`acme_shop`、`acme shop`、`AcmeShop` 皆擋；單一詞以詞界比對）、本機路徑（`/Users/`、`/home/`、`/private/`、`/opt/`、`/Volumes/`、`/mnt/`、`~/`、`C:\`）、ticket ID、非 blog 的 repo 名（`tarrragon/` 下非 blog 的 repo、github／gitlab 等程式碼託管主機上的 owner/repo、帶 `.git` 或 `#N` 的裸 owner/repo）、email（網域最後一段以字母開頭，`node@20.1.0` 這類套件版本不算）、user@host（含 IPv4 主機）、SSH URL、會觸發 blog Action 的字樣（`@claude`，不分大小寫）。中文緊鄰時同樣判定 |
+| 來源專案名判定 | 材料位於 cwd 以外的 repo，或自動偵測到的名稱是單一詞（如 `app`、`claude`，無法與一般用字區分）時，須以 `--project-name` 指定來源專案名；實際收集到的名稱印在 stderr；指定的值是空的、只有空白或符號時視為沒有指定 |
+| 機械掃描 | 全文經 NFKC 正規化（全形轉半形）並移除零寬字元後比對，跨行亦可命中。來源專案名（git toplevel 目錄名、主 checkout 目錄名、origin remote 的 repo 名，另可用 `--project-name` 追加；多詞名稱依分隔符與駝峰拆詞，`acme_shop`、`acme shop`、`AcmeShop` 皆擋；單一詞以詞界比對，沒有英數字的名稱（例如中文）照字面比對）、本機路徑（`/Users/`、`/home/`、`/private/`、`/opt/`、`/Volumes/`、`/mnt/`、`~/`、`C:\`）、ticket ID、非 blog 的 repo 名（`tarrragon/` 下非 blog 的 repo、github／gitlab 等程式碼託管主機上的 owner/repo、帶 `.git` 或 `#N` 的裸 owner/repo）、email（網域最後一段以字母開頭，`node@20.1.0` 這類套件版本不算）、user@host（含 IPv4 主機）、SSH URL、會觸發 blog Action 的字樣（`@claude`，不分大小寫）。中文緊鄰時同樣判定 |
 | 換名測試自檢句 | 內文須有 `換名測試：<說明>` 一行 |
 | 身分欄位 | 每條主張的 `- 身分：` 須為 實測／讀碼推論／未驗證 之一；`##` 至 `####` 的 `主張 N` 標題到下一個主張標題之間沒有身分行即拒送；範本原樣送出會被擋 |
 | frontmatter | 須以 `---` 結尾；`title`、`form`、`topic`、`category` 皆非空且不是範本佔位字（`<…>`），值外層成對引號會去除；後三者轉為 `form:<值>` 等標籤，送出前只建立 blog repo 不存在的標籤（不分大小寫比對），既有標籤不改寫 |
@@ -95,9 +95,9 @@ blog 端寫文章時發現材料與事實不符，會在 issue 留言回報差�
 | 關卡 | 檢查內容 |
 |------|---------|
 | 送件紀錄 | issue 號要在本專案票面的送件紀錄裡 |
-| 回覆內容 | `--body` 去空白後不可為空 |
+| 回覆內容 | `--body` 要有看得見的字；只有空白、零寬字元這類內容視為空的 |
 | 核對來源 | `--source` 指向的檔案要存在（路徑相對 repo 根），且解析符號連結後仍在 repo 內；`.md`、`.markdown` 檔（副檔名不分大小寫）要附 `#<段名>`，段名須為某個 `#` 標題行的全文（程式碼區塊內的行不算），檔案須為 UTF-8；量測檔只需存在 |
-| 來源專案名判定 | 與 `submit` 相同：自動偵測到的名稱是單一詞、或不在 git repo 內時，須以 `--project-name` 指定 |
+| 來源專案名判定 | 與 `submit` 相同：自動偵測到的名稱是單一詞、或不在 git repo 內時，須以 `--project-name` 指定。不在 git repo 時只擋指定的名稱，所在目錄的名稱不當成專案名 |
 | 機械掃描 | 回覆會公開，內容做 `submit` 的同一套機械掃描。commit hash 可以寫，來源票號與核對來源路徑不要寫 |
 
 回覆發出後，核對來源與 issue 號回寫到來源票的 Solution，公開留言不帶來源路徑。
