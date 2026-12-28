@@ -9,6 +9,10 @@ Ticket Path Guard Hook - PreToolUse Hook
 
 功能: 阻止在 .claude/tickets/ 路徑下建立或編輯檔案，引導使用 /ticket 指令
 
+為何需要: .claude/tickets/ 不是票的存放處，寫到該處的票不會被 ticket CLI 讀到。
+來源: 不明，由行為反推
+對應規則: .claude/rules/core/document-format-rules.md〈適用範圍〉（最接近的規則：只定義票的存放位置，沒有明文禁止寫到別處）
+
 背景:
   代理人曾繞過 ticket 系統，直接使用 Write 工具在 .claude/tickets/ 路徑下建立檔案。
   正確的 Ticket 存放位置是 docs/work-logs/v{version}/tickets/

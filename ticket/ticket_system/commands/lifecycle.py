@@ -1415,16 +1415,8 @@ class TicketLifecycle:
             self.version, ticket_id, ticket_title
         )
 
-        # 驗收提示
-        _print_stage_separator("驗收提示")
-        print()
-        print("Ticket 完成後，請執行驗收流程：")
-        print()
-        print("  1. 確認所有驗收條件已勾選")
-        print("  2. 確認所有建議已處理（無 pending）")
-        print("  3. 派發 acceptance-auditor 執行驗收")
-        print()
-        print("  豁免條件：P0 緊急任務、純文件更新、任務範圍單純")
+        # 完成後同步提示
+        _print_stage_separator("完成後同步")
         print()
         print(
             f"  [Proposals 同步] 若此 Ticket ({ticket_id}) 被 proposals-tracking.yaml 引用，"
@@ -2129,8 +2121,8 @@ def _print_claim_checklist(ticket: Dict[str, Any]) -> None:
     _print_claim_wrap_prompt(ticket_type, ticket)
 
 
-# claim 時 error-pattern 候選的列出上限，與 acceptance-gate 的
-# ERROR_PATTERN_CONFLICT_DISPLAY_LIMIT 取同值，兩端看到的前段清單一致
+# claim 時 error-pattern 候選的列出上限：動手前閱讀用，列得比閘門多；
+# acceptance-gate 的 ERROR_PATTERN_CONFLICT_DISPLAY_LIMIT 只列其中最前面幾個
 CLAIM_ERROR_PATTERN_CANDIDATE_LIMIT = 10
 _CLAIM_EP_LOG_FILENAME = "claim-error-pattern-candidates.log"
 _CLAIM_EP_LOGGER_NAME = "ticket.claim.error_pattern_candidates"
@@ -2682,7 +2674,7 @@ def _load_dispatch_tracker():
 
 
 def _clear_dispatch_for_completed_ticket(ticket_id: str) -> None:
-    """Ticket 轉終態（complete、batch-complete、close）時清除 `dispatch-active.json` 對應條目。
+    """票轉終態（complete、batch-complete、close）時處理派發條目：回合已結束者移出，回合中者保留到回合結束。
 
     背景：ticket 綁定派發在此之前完全沒有隨 complete 事件清除的路徑——
     `clear_dispatch_by_id` 等舊有刪除式函式已不由 SubagentStop 呼叫（見
@@ -2703,13 +2695,19 @@ def _clear_dispatch_for_completed_ticket(ticket_id: str) -> None:
                 "略過 dispatch-active 清除\n"
             )
             return
-        removed = dispatch_tracker.clear_dispatch_by_ticket_id(
+        ended, kept = dispatch_tracker.conclude_ticket_dispatches(
             get_ticket_state_root(), ticket_id
         )
-        if removed:
+        if ended:
             print(
-                f"[dispatch-cleanup] 已清除 {removed} 筆 dispatch-active "
+                f"[dispatch-cleanup] 已清除 {len(ended)} 筆 dispatch-active "
                 f"條目（ticket={ticket_id}）"
+            )
+        if kept:
+            names = "、".join(d.get("agent_description") or "未命名" for d in kept)
+            print(
+                f"[dispatch-cleanup] 保留 {len(kept)} 筆回合未結束的派發紀錄"
+                f"（{names}），回合結束時自動移除"
             )
     except Exception as exc:  # noqa: BLE001 — fail-open，見函式 docstring
         sys.stderr.write(
@@ -2804,10 +2802,12 @@ def _cleanup_delivered_worktree(ticket_id: str) -> None:
     """有該票的 worktree 時交給 worktree skill 判定並移除；失敗只印原因。
 
     不指定子行程 cwd：worktree CLI 以呼叫者目錄判定「呼叫者在此 worktree 內」。
+    --project 取解析後的真實路徑：uv 依傳入路徑建 .venv，經暫時性的連結路徑建出的
+    環境在該目錄刪除後失效。
     """
     if not _find_ticket_worktree(ticket_id):
         return
-    skill_dir = get_ticket_state_root() / ".claude" / "skills" / "worktree"
+    skill_dir = (get_ticket_state_root() / ".claude" / "skills" / "worktree").resolve()
     try:
         result = subprocess.run(
             ["uv", "run", "--quiet", "--project", str(skill_dir),

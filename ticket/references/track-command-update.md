@@ -75,6 +75,8 @@
 # --content-file <path>：自檔案逐字讀取內容，與位置參數 content 擇一（同時給或都不給即拒絕；
 # 讀檔失敗、或內容為空或僅空白，皆非 0 結束且票面不變）。內容不經命令列，適用含反引號、$(...)、git 命令形態而被 runtime 拒絕的長文；可與 --replace 併用
 /ticket track append-log <id> --section "Solution" --content-file <path>
+# 內容含 @now@ 時由 CLI 代入執行當下的時間（YYYY-MM-DD HH:MM），並印出代入與保留的處數；
+# 反引號或 code fence 內的 @now@ 保留原樣。位置參數、--content-file、--replace 都適用
 #
 # Section 標題容錯（W17-008.9）：
 # - 標題比對採 MULTILINE + \s+ 容許多空白 + \s*$ 容尾空白
@@ -179,7 +181,7 @@
 
 **判定行**：末尾 `bypass=` 列出本次命令實際帶的旁路旗標（依 `unmerged-ok`、`force`、`skip-body-check` 順序，逗號分隔；沒帶為 `none`），被擋與通過都寫。
 
-**檢查器故障（放行）**：`acceptance_checkers` 套件匯入即失敗（套件 `__init__.py` 匯入的任一模組缺失或壞掉）、收集器模組無法匯入或票檔讀不到時，六個來源整個不執行並放行，寫 stderr，判定行加 `collector=not_run`；沒有其他未滿足項時 `result=not_run`，有則仍為 `blocked`。分支合入、驗收、章節與自檢、children 照常檢查。收集器執行中單一檢查器拋例外（含 phase4-decision hook 載入失敗）時寫 stderr 後略過該項。`acceptance-gate-hook` 在模組頂層匯入收集器，匯入失敗時該 hook 以結束碼 1 結束、整支檢查（含 children）不執行，由 runtime 記錄。
+**檢查器故障（放行）**：六個來源各自匯入。單一來源的檢查模組缺失、壞掉或執行中拋例外（含 phase4-decision hook 載入失敗）時，寫 stderr（含來源名）後略過該來源，其餘來源照常檢查。收集器或整個 `acceptance_checkers` 套件無法匯入、票檔讀不到時，六個來源都不執行並放行，寫 stderr，判定行加 `collector=not_run`；沒有其他未滿足項時 `result=not_run`，有則仍為 `blocked`。分支合入、驗收、章節與自檢、children 照常檢查。`acceptance-gate-hook` 取用的任一模組無法匯入時，整支檢查（含 children）不執行：結案命令（complete 類與 `close`）以結束碼 2 擋下並說明原因，其他命令以結束碼 1 結束、不擋。
 
 **同鏈結案由 CLI 判定**：同一個 Bash 命令先寫票面（`ticket track` 寫入子命令或 `git merge`）再 `complete` 時，hook 讀到的是寫入前的票面。每個結案命令的執行目錄所屬 checkout 都含 `.claude/hooks/acceptance_checkers/completion_blockers.py` 時，`acceptance-gate-hook` 對上述來源（技術債務一項為 `phase4-decision-enforcement-hook`，且限同鏈寫入同一張票的正文）不阻擋，輸出 `[INFO] 結案檢查由 CLI 於執行當下判定`。從尚未併入該檔的 worktree 執行、以 `cd` 換到這種 checkout、目錄含變數或判不出 checkout、命令含 `--project`／`--directory` 選項或以路徑呼叫 `ticket`（執行的 CLI 不由 cwd 決定）時，hook 照舊以寫入前的票面判定；此時先單獨執行寫入命令，再單獨執行 `complete`。未完成 children 的判定不受此交接影響。單獨執行時 hook 一次列出全部未滿足項。
 
@@ -230,6 +232,8 @@
 ### `title` 與 `what` 是兩個獨立欄位，`set-what` 刻意不同步 `title`
 
 `title` 是清單顯示用的短標籤（dashboard / runqueue 顯示的是它），`what` 是完整任務敘述（可含檔案清單、括號補充）；兩者常刻意不同（量測見 `CHANGELOG.md`）。票的範圍事後縮小時（如依上游評估結論移除 acceptance），**兩個欄位都要更新**——只改 `what` 會讓清單上的 `title` 繼續以舊範圍誤導接手者。更新用 `set-title <id> <value>`。
+
+`set-what` 會同步內文的 Task Summary：內文與改寫前的 `what` 相同時一起換成新值；已被人工改寫時不覆寫，印出 WARNING 與補寫命令。
 
 **範圍欄位同步提示**：範圍由 `title`、`what`、`acceptance`、`where.files`、`how.strategy` 五欄共同表達。`set-title`／`set-what`／`set-where`（改到 files）／`set-acceptance`（`--add`／`--edit`／`--remove`）寫入後，stdout 會列出其餘非空範圍欄位的現值摘要與對應 set- 指令。被改欄位原值為空（首次填寫）時不印；勾選／取消勾選不印；只印不擋，exit code 不變。
 

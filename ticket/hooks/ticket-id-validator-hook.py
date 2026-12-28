@@ -9,6 +9,10 @@ Ticket ID 驗證 Hook
 
 驗證 Ticket 檔案中的 ID 格式是否符合規範。
 
+為何需要: 手寫的票 ID 格式錯誤時，ticket CLI 讀不到該票。
+來源: 不明，由行為反推
+對應規則: .claude/references/ticket-id-conventions.md〈5. Hook 驗證規則〉
+
 功能：
 - 驗證 Ticket ID 格式符合正則表達式: ^(\\d+\\.\\d+\\.\\d+)-W(\\d+)-(\\d+(?:\\.\\d+)*)$
 - 驗證 Ticket ID 版本與檔案所在目錄版本一致

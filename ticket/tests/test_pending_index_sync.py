@@ -147,6 +147,47 @@ class TestResync:
         assert "待補標記處理失敗" in capsys.readouterr().err
 
 
+class TestAddedFiles:
+    """本次提交新增的檔案同步失敗後，共用 index 缺項不是他方 stage。"""
+
+    def test_resync_restores_new_file(self, repo):
+        _commit_while_locked(repo, "new.md", "v1\n")
+        assert git_ops.resync_pending_index(str(repo)) == ["new-index-sync.json"]
+        assert _git(repo, "show", ":new.md") == "v1\n"
+        assert _markers(repo) == []
+        _git(repo, "commit", "-qm", "bare", "--allow-empty")
+        assert _git(repo, "show", "HEAD:new.md") == "v1\n"
+        assert _git(repo, "status", "--porcelain") == ""
+
+    def test_added_then_updated_while_locked_syncs_latest(self, repo):
+        _commit_while_locked(repo, "new.md", "v1\n")
+        _commit_while_locked(repo, "new.md", "v2\n")
+        git_ops.resync_pending_index(str(repo))
+        assert _git(repo, "show", ":new.md") == "v2\n"
+        assert _markers(repo) == []
+
+    def test_foreign_stage_of_new_file_is_kept(self, repo, capsys):
+        _commit_while_locked(repo, "new.md", "v1\n")
+        (repo / "new.md").write_text("foreign\n", encoding="utf-8")
+        _git(repo, "add", "new.md")
+        git_ops.resync_pending_index(str(repo))
+        assert _git(repo, "show", ":new.md") == "foreign\n"
+        assert "未覆寫" in capsys.readouterr().err
+
+    def test_foreign_untrack_of_existing_file_is_not_restored(self, repo):
+        _commit_while_locked(repo, "a.md", "v2\n")
+        _git(repo, "rm", "--cached", "-f", "-q", "a.md")
+        git_ops.resync_pending_index(str(repo))
+        assert _git(repo, "ls-files", "--", "a.md") == ""
+
+    def test_marker_without_added_paths_is_processed(self, repo):
+        _commit_while_locked(repo, "a.md", "v2\n")
+        [(_, marker)] = pending_commit.list_markers(cwd=str(repo))
+        assert "added_paths" not in marker
+        assert git_ops.resync_pending_index(str(repo)) == ["a-index-sync.json"]
+        assert _staged(repo) == []
+
+
 class TestStopHook:
     def test_stop_clears_residue_without_committing(self, repo, monkeypatch, capsys):
         _commit_while_locked(repo, "a.md", "v2\n")

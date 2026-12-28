@@ -27,6 +27,9 @@
 # 關聯鏈查詢
 /ticket track chain <id>
 
+# 接手用摘要（略過模板註解、查重清單與 Commit 規範；過長的段截斷並印出讀全文的命令）
+/ticket track brief <id>
+
 # 完整內容
 /ticket track full <id>
 

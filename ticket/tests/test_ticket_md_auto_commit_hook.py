@@ -20,7 +20,9 @@ TestAutoCommitTicketMdDelegation 驗證本 hook 正確委派並轉譯回傳型�
 import importlib.util
 import json
 import logging
+import os
 import subprocess
+import sys
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -567,3 +569,188 @@ class TestPendingMarkers:
         assert _count(marked_repo) == 2
         assert _head(marked_repo, _LOG_REL).count(_LINE) == 1
         assert pending_commit.list_markers(cwd=str(marked_repo)) == []
+
+    # -- 清理失效標記：第二輪沒有標記相關輸出 ----------------------------------
+
+    def _second_round_is_quiet(self, capsys):
+        capsys.readouterr()
+        hook.main()
+        assert "接手標記" not in capsys.readouterr().err
+
+    def test_marker_of_removed_path_is_deleted(self, marked_repo, capsys):
+        gone = marked_repo / "docs/work-logs/v0/tickets/gone.md"
+        assert pending_commit.write(_TID, [str(gone)], "m")
+        hook.main()
+        assert pending_commit.list_markers(cwd=str(marked_repo)) == []
+        assert _count(marked_repo) == 1
+        self._second_round_is_quiet(capsys)
+
+    def test_marker_of_removed_checkout_is_deleted(self, marked_repo, capsys):
+        _mark(marked_repo)
+        [(path, data)] = pending_commit.list_markers(cwd=str(marked_repo))
+        data["repo"] = str(marked_repo / "removed-wt")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        hook.main()
+        assert pending_commit.list_markers(cwd=str(marked_repo)) == []
+        assert _count(marked_repo) == 1
+        self._second_round_is_quiet(capsys)
+
+    def test_damaged_marker_is_renamed_and_quiet(self, marked_repo, capsys):
+        _mark(marked_repo)
+        [(path, _)] = pending_commit.list_markers(cwd=str(marked_repo))
+        path.write_text("not json")
+        hook.main()
+        assert path.with_name(path.name + ".bad").exists()
+        self._second_round_is_quiet(capsys)
+
+    # -- 不帶入他人未提交的編輯 -------------------------------------------------
+
+    def test_edit_after_mark_on_own_ticket_is_not_committed(self, marked_repo, capsys):
+        _mark(marked_repo)
+        ticket = marked_repo / _TICKET_REL
+        ticket.write_text(ticket.read_text() + "他人加的行\n")
+        hook.main()
+        assert "他人加的行" not in _head(marked_repo, _TICKET_REL)
+        assert len(pending_commit.list_markers(cwd=str(marked_repo))) == 1
+        self._second_round_is_quiet(capsys)
+
+    def test_edit_on_unblocked_ticket_is_left_out(self, marked_repo, capsys):
+        other_rel = "docs/work-logs/v0/tickets/other.md"
+        other = marked_repo / other_rel
+        other.write_text("v1\n")
+        _git(marked_repo, "add", other_rel)
+        _git(marked_repo, "commit", "-q", "-m", "other")
+        other.write_text("unblocked\n")
+        assert pending_commit.write(
+            _TID, [str(marked_repo / _TICKET_REL), str(other)], "m",
+            append_lines={str(marked_repo / _LOG_REL): _LINE},
+        )
+        other.write_text("unblocked\n他人加的行\n")
+        hook.main()
+        assert "completed" in _head(marked_repo, _TICKET_REL)
+        assert _head(marked_repo, _LOG_REL).count(_LINE) == 1
+        assert _head(marked_repo, other_rel) == "v1\n"
+        [(_, data)] = pending_commit.list_markers(cwd=str(marked_repo))
+        assert data["paths"] == [str(other)]
+        assert data["append_lines"] == {}
+        self._second_round_is_quiet(capsys)
+        _git(marked_repo, "commit", "-q", "-m", "editor", other_rel)
+        hook.main()
+        assert pending_commit.list_markers(cwd=str(marked_repo)) == []
+
+    def test_marker_rewritten_during_processing_is_kept(self, marked_repo):
+        _mark(marked_repo)
+        real = hook.git_ops.commit_files_isolated
+
+        def commit_then_remark(*args, **kwargs):
+            result = real(*args, **kwargs)
+            assert pending_commit.write(_TID, [str(marked_repo / _TICKET_REL)], "newer")
+            return result
+
+        with patch.object(hook.git_ops, "commit_files_isolated", commit_then_remark):
+            hook.main()
+        [(_, data)] = pending_commit.list_markers(cwd=str(marked_repo))
+        assert data["message"] == "newer"
+
+    def test_git_query_failure_keeps_marker_with_stderr(self, marked_repo, capsys):
+        _mark(marked_repo)
+        with patch.object(pending_commit, "classify_paths", side_effect=OSError("git 壞了")):
+            assert hook.main() == 0
+        assert len(pending_commit.list_markers(cwd=str(marked_repo))) == 1
+        assert "接手標記提交失敗" in capsys.readouterr().err
+
+    # -- 建立時間無法解析：改看檔案修改時間 -------------------------------------
+
+    def _broken_time_marker(self, repo, mtime_minutes_ago):
+        _mark(repo)
+        [(path, data)] = pending_commit.list_markers(cwd=str(repo))
+        data.update(session_id="sess-other", created_at="not-a-time")
+        path.write_text(json.dumps(data), encoding="utf-8")
+        stamp = datetime.now().timestamp() - mtime_minutes_ago * 60
+        os.utime(path, (stamp, stamp))
+
+    def test_unparsable_time_with_fresh_file_is_left_alone(self, marked_repo):
+        self._broken_time_marker(marked_repo, 5)
+        hook.main()
+        assert _count(marked_repo) == 1
+        assert len(pending_commit.list_markers(cwd=str(marked_repo))) == 1
+
+    def test_unparsable_time_with_old_file_is_processed(self, marked_repo):
+        self._broken_time_marker(marked_repo, 31)
+        hook.main()
+        assert _count(marked_repo) == 2
+
+
+# ============================================================================
+# 失敗訊息併送到下一則 prompt（真實行程：Stop hook 接 UserPromptSubmit hook）
+# ============================================================================
+
+_INJECT_HOOK = (
+    Path(__file__).resolve().parents[3] / "hooks" / "deferred-stop-reminder-inject-hook.py"
+)
+
+
+def _run_hook(script, repo, event):
+    env = dict(os.environ, HOOK_TEST_ISOLATION="1", CLAUDE_PROJECT_DIR=str(repo))
+    proc = subprocess.run(
+        [sys.executable, str(script)], cwd=str(repo), env=env,
+        input=json.dumps({"session_id": "sess-a", "hook_event_name": event}),
+        capture_output=True, text=True, timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return proc
+
+
+def _stop_hook(repo):
+    proc = _run_hook(_HOOK_FILE, repo, "Stop")
+    assert proc.stdout == ""
+    return proc
+
+
+def _next_prompt(repo):
+    out = _run_hook(_INJECT_HOOK, repo, "UserPromptSubmit").stdout.strip()
+    return json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else None
+
+
+def _notices_file(repo):
+    return repo / ".claude" / "hook-state" / "deferred-stop-notices-sess-a.json"
+
+
+class TestDeferredNotices:
+    @pytest.fixture(autouse=True)
+    def _markers_visible_to_subprocess(self, monkeypatch):
+        """conftest 把標記導向 tmp，子行程看不到；改回 fixture repo 的 git common dir。"""
+        monkeypatch.setattr(pending_commit, "_PENDING_DIR", None)
+
+    def test_marker_failure_reaches_next_prompt_once(self, marked_repo):
+        _mark(marked_repo)
+        (marked_repo / ".git" / "HEAD.lock").write_text("x")
+        assert "接手標記提交失敗" in _stop_hook(marked_repo).stderr
+        text = _next_prompt(marked_repo)
+        assert text and "票面提交失敗" in text and _TID in text
+        assert "已結案但票檔未提交" not in text
+        assert len(text.splitlines()) == 1
+        _stop_hook(marked_repo)
+        assert _next_prompt(marked_repo) is None
+
+    def test_uncommitted_completed_ticket_gives_commit_command(self, marked_repo):
+        _stop_hook(marked_repo)
+        text = _next_prompt(marked_repo)
+        command = (
+            f'ticket track commit {_TID} -m "chore({_TID}): complete" -- {_TICKET_REL}'
+        )
+        assert text and command in text
+        _stop_hook(marked_repo)
+        assert _next_prompt(marked_repo) is None
+
+    def test_resolved_before_next_stop_is_not_sent(self, marked_repo):
+        _stop_hook(marked_repo)
+        _git(marked_repo, "commit", "-q", "-m", "manual", _TICKET_REL)
+        _stop_hook(marked_repo)
+        assert _next_prompt(marked_repo) is None
+
+    def test_no_problem_creates_no_notices_file(self, marked_repo):
+        _git(marked_repo, "commit", "-q", "-m", "manual", _TICKET_REL)
+        _stop_hook(marked_repo)
+        assert not _notices_file(marked_repo).exists()
+        assert _next_prompt(marked_repo) is None

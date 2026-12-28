@@ -1137,6 +1137,29 @@ _DEFAULT_PLACEHOLDERS = {
 }
 
 
+DEDUP_TITLE_LIMIT = 10  # 查重紀錄附標題的命中則數上限，其餘只列號碼
+
+
+def _render_dedup_hits(hits: List[Tuple[int, str]]) -> str:
+    """命中清單附段；超過上限時註明總數，上限之後只列號碼。"""
+    # 「僅列出」讓以 #N 搜尋票面時可分辨承接與查重列出
+    lines = [f"- 僅列出：#{num} {title}" for num, title in hits[:DEDUP_TITLE_LIMIT]]
+    header = "dedup 命中 issue（請覆核關係：重複／切分／引用）："
+    rest = hits[DEDUP_TITLE_LIMIT:]
+    if rest:
+        header = (
+            f"dedup 命中 issue 共 {len(hits)} 則，依命中的關鍵字數排序，"
+            f"前 {DEDUP_TITLE_LIMIT} 則附標題（請覆核關係：重複／切分／引用）："
+        )
+        numbers = "、".join(f"#{num}" for num, _ in rest)
+        lines.append(
+            f"- 其餘 {len(rest)} 則只列號碼"
+            f"（標題以上列關鍵字重跑 section_comment.py dedup 查看）：{numbers}"
+        )
+    body = "\n".join(lines)
+    return f"{header}\n\n{body}\n\n"
+
+
 def _render_dedup_outcome(outcome) -> str:
     """把 dedup 執行結果（DedupOutcome 或 None）轉為〈查重紀錄〉附段。"""
     if outcome is None:
@@ -1146,9 +1169,7 @@ def _render_dedup_outcome(outcome) -> str:
         label = "查重部分未完成" if getattr(outcome, "partial", False) else "查重未完成"
         text += f"{label}：{outcome.error}\n\n"
     if outcome.hits:
-        # 「僅列出」讓以 #N 搜尋票面時可分辨承接與查重列出
-        hit_lines = "\n".join(f"- 僅列出：#{num} {title}" for num, title in outcome.hits)
-        text += f"dedup 命中 issue（請覆核關係：重複／切分／引用）：\n\n{hit_lines}\n\n"
+        text += _render_dedup_hits(outcome.hits)
     elif not outcome.error:
         text += "dedup 命中 issue：無\n\n"
     return text

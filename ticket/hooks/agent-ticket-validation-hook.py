@@ -16,6 +16,10 @@ Agent Ticket Validation Hook
 
 驗證派發任務是否引用有效的 Ticket ID。
 
+為何需要: 沒有票的派發中斷後無法接手，驗收也沒有對象。
+來源: 不明，由行為反推
+對應規則: .claude/pm-rules/dispatch-gate.md〈關卡二：Context Bundle / Prompt 檢查〉
+
 功能：
 - 從 prompt 中提取 Ticket ID 引用
 - 驗證 Ticket 是否存在
@@ -59,6 +63,7 @@ from lib import (
     is_subagent_environment, dispatch_tracker
 )
 from lib.hook_base import get_shared_state_root
+from lib.hook_io import create_pretooluse_output
 from lib.nested_repo_dispatch import resolve_nested_target
 
 # ----------------------------------------------------------------------------
@@ -401,7 +406,7 @@ def validate_task_dispatch(
 # 輸出生成
 # ============================================================================
 
-def generate_hook_output(
+def build_validation_output(
     is_valid: bool,
     error_message: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -417,19 +422,13 @@ def generate_hook_output(
 
     驗證失敗時，輸出 deny 決策和錯誤原因。
     """
-    output = {
-        "hookSpecificOutput": {
-            "hookEventName": "PreToolUse"
-        }
-    }
-
     # 驗證通過時不帶 permissionDecision：allow 會略過平台的權限提示，等於代用戶
     # 核可；本 hook 只負責擋無效派發，通過時交回平台權限流程。
-    if not is_valid:
-        output["hookSpecificOutput"]["permissionDecision"] = "deny"
-        output["hookSpecificOutput"]["permissionDecisionReason"] = (
-            error_message or "派發任務驗證失敗"
-        )
+    if is_valid:
+        output = {"hookSpecificOutput": {"hookEventName": "PreToolUse"}}
+    else:
+        # 共用建構函式在理由後附擋下提醒
+        output = create_pretooluse_output("deny", error_message or "派發任務驗證失敗")
 
     # 記錄檢查結果（包在 hookSpecificOutput 內，避免頂層出現未知欄位觸發 JSON validation failed，IMP-055）
     output["hookSpecificOutput"]["checkResult"] = {
@@ -494,7 +493,7 @@ def main() -> int:
         logger.info(f"Task 派發驗證: is_valid={is_valid}, ticket_id={ticket_id}")
 
         # 步驟 5: 生成 Hook 輸出
-        hook_output = generate_hook_output(is_valid, error_message if not is_valid else None)
+        hook_output = build_validation_output(is_valid, error_message if not is_valid else None)
         try:
             print(json.dumps(hook_output, ensure_ascii=False, indent=2))
         except Exception as exc:

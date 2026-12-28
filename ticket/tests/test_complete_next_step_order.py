@@ -187,7 +187,7 @@ def test_cli_prints_suggestions_when_chain_complete_and_keeps_same_wave(capsys):
 
 
 @pytest.mark.parametrize("name", [
-    "COMPLETE_REMINDER", "COMPLETE_NEXT_STEP_REMINDER", "HANDOFF_DIRECTION_REMINDER",
+    "POST_TICKET_COMPLETE_CHECKPOINT_REMINDER", "HANDOFF_DIRECTION_REMINDER",
 ])
 def test_reminders_do_not_ask_user_to_pick_ticket(name):
     module = _load_hook()

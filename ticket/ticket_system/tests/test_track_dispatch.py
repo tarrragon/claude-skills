@@ -489,30 +489,21 @@ def test_dispatch_lists_affected_active_tickets_for_directory_declaration(tmp_pa
 
 # --- --commit-policy（0.2.1-W3-879） ------------------------------------
 
-def _load_missing_categories():
-    """Lazy import dispatch-staging-phrase-guard-hook._missing_categories
-    （檔名含連字號不可 import，沿用 hooks/tests 既有慣例動態載入）。"""
-    import importlib.util
-    from pathlib import Path as _Path
-
-    hooks_dir = _Path(__file__).resolve().parents[4] / "hooks"
-    spec = importlib.util.spec_from_file_location(
-        "dispatch_staging_phrase_guard_hook",
-        hooks_dir / "dispatch-staging-phrase-guard-hook.py",
-    )
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module._missing_categories
+_STAGING_PHRASES = (
+    "precise staging",
+    "git diff --cached --name-only",
+    "verified bare commit",
+    "no pathspec",
+)
 
 
-def test_dispatch_commit_policy_agent_satisfies_all_staging_categories(dispatch_ticket, capsys):
+def test_dispatch_commit_policy_agent_has_all_staging_phrases(dispatch_ticket, capsys):
     args = _base_args(commit_policy="agent")
     rc = td_mod.execute_dispatch(args, "0.0.0")
     assert rc == 0
 
     out = capsys.readouterr().out
-    missing_categories = _load_missing_categories()
-    assert missing_categories(out.lower()) == []
+    assert [p for p in _STAGING_PHRASES if p not in out.lower()] == []
 
 
 def test_dispatch_commit_policy_pm_outputs_one_liner(dispatch_ticket, capsys):
@@ -542,8 +533,7 @@ def test_dispatch_commit_policy_default_is_agent(dispatch_ticket, capsys):
     assert rc == 0
 
     out = capsys.readouterr().out
-    missing_categories = _load_missing_categories()
-    assert missing_categories(out.lower()) == []
+    assert [p for p in _STAGING_PHRASES if p not in out.lower()] == []
 
 
 # --- hook 票四項必含提醒（0.2.1-W3-879） --------------------------------
@@ -869,7 +859,7 @@ def test_dispatch_validate_passes_when_acceptance_is_filled(monkeypatch):
 # --- --isolation 感知與 review 首行宣告（0.3.2-W1-013） -------------------------
 
 _NON_EXEMPT_FILES = ["src/app/main.dart", ".claude/skills/ticket/SKILL.md"]
-_EXEMPT_FILES = [".claude/hooks/x.py", "docs/a.md", "CHANGELOG.md", "scripts/experiments/e.py"]
+_EXEMPT_FILES = [".claude/hooks/README.md","docs/a.md", "CHANGELOG.md", "scripts/experiments/e.py"]
 
 
 def _dispatch_out(args, capsys):
@@ -911,6 +901,18 @@ def test_dispatch_review_first_line_declares_readonly_normal_does_not(dispatch_t
     assert out_review.splitlines()[1].startswith("Ticket:")
     assert out_normal.splitlines()[0] != "Dispatch-Mode: readonly"
     assert "Dispatch-Mode" not in out_normal
+
+
+def test_review_skeleton_report_format_has_evidence_column(dispatch_ticket, capsys):
+    """審查骨架回報格式含依據欄；normal 骨架不含（對照）。"""
+    column = "依據（每個數字與清單逐項標明量測／推論／建議值）"
+    _, out_review, _ = _dispatch_out(
+        _base_args(kind="review", review_perspective="p", decision_question="q"), capsys
+    )
+    _, out_normal, _ = _dispatch_out(_base_args(), capsys)
+
+    assert column in out_review
+    assert column not in out_normal
 
 
 def test_dispatch_warns_when_non_exempt_files_and_no_isolation(tmp_path, monkeypatch, capsys):
@@ -1780,7 +1782,7 @@ class _PreparedRepo:
     def mark(self, *extra_lines: str) -> str:
         """標記備妥，回傳基準 commit。"""
         base = self.git("rev-parse", "HEAD")
-        record = [*(f"{item}｜通過｜讀碼" for item in CHECK_ITEM_IDS), "錨點｜lib/a.py｜def alpha", *extra_lines]
+        record = [*(f"{item}｜通過｜讀碼" for item in CHECK_ITEM_IDS), "錨點｜lib/a.py｜def alpha", "行為｜無｜測試用紀錄", *extra_lines]
         rc, _, err = self.track(
             "mark-prepared", PREPARED_ID, "--as", "reviewer", "--at-commit", base, "--record", "\n".join(record)
         )
@@ -2257,3 +2259,265 @@ def test_claim_without_problem_analysis_is_rejected(prepared_repo):
 
     assert prepared_repo.track("claim", PREPARED_ID, "--as", NAMED)[0] == 1
     assert _who(prepared_repo)["current"] == DEFAULT_WHO
+
+
+# --- 派發骨架內容定稿（3.12.0-W1-150） ----------------------------------------
+
+_ISOLATION_PATHS = [
+    ".claude/lib/a.py", ".claude/hooks/b.py", ".claude/skills/x/c.py",
+    ".claude/skills/x/SKILL.md", ".claude/references/r.md", "docs/d.md",
+]
+_CORE_PY_PATHS = _ISOLATION_PATHS[:3]
+_HANDWRITTEN_LINES = [
+    "收尾：做完後把清單貼給我看。",
+    "NeedsContext 那段請寫清楚缺哪個檔。",
+    "讀取 ticket 之後先看派發日誌再決定要不要拆。",
+    "依 Context Bundle 的裁決採方案 B，不要改守衛。",
+    "認領後先跑 grep 確認使用端再動手。",
+]
+_ISOLATION_WARNING = "含非豁免路徑但未帶 --isolation"
+
+
+def _is_skeleton_line(line: str) -> bool:
+    from ticket_system.lib import dispatch_skeleton
+
+    return dispatch_skeleton.is_skeleton_line(line)
+
+
+def _closing_line(out: str) -> str:
+    (line,) = [ln for ln in out.splitlines() if ln.startswith("收尾：")]
+    return line
+
+
+def _load_by_path(name: str, path: Path):
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_isolation_paths_follow_branch_verify():
+    hook = _load_by_path(
+        "_bv_for_test",
+        Path(__file__).resolve().parents[4] / "hooks" / "branch-verify-hook.py",
+    )
+    root = str(td_mod.get_project_root())
+    expected = [
+        p for p in _ISOLATION_PATHS
+        if not hook.is_exempt_path_on_protected_branch(p, host_root=root)
+    ]
+    assert expected == _CORE_PY_PATHS
+    assert td_mod._paths_needing_isolation(_ISOLATION_PATHS) == expected
+    assert td_mod._paths_needing_isolation([]) == []
+
+
+@pytest.mark.parametrize("path", _ISOLATION_PATHS)
+def test_dispatch_isolation_warning_per_path(tmp_path, monkeypatch, capsys, no_precheck, path):
+    _stub_commit_ok(monkeypatch)
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=[path])
+    _, _, err = _dispatch_out(_base_args(), capsys)
+    assert (_ISOLATION_WARNING in err) == (path in _CORE_PY_PATHS)
+
+
+def test_isolation_check_load_failure_warns_and_returns_all(monkeypatch, capsys):
+    def _boom():
+        raise ImportError("broken hook")
+
+    monkeypatch.setattr(td_mod, "_load_exempt_checker", _boom)
+    assert td_mod._paths_needing_isolation(_ISOLATION_PATHS) == _ISOLATION_PATHS
+    assert "[WARNING] 隔離判定無法載入，視為全部需要隔離：broken hook" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra", [{}, {"closing": "report"}, {"isolation": "worktree"}])
+def test_read_only_ticket_closing_has_no_commit(tmp_path, monkeypatch, capsys, no_precheck, extra):
+    _stub_commit_ok(monkeypatch)
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=["src/a.py::read"])
+    _, out, _ = _dispatch_out(_base_args(**extra), capsys)
+    closing = _closing_line(out)
+    assert "commit" not in closing
+    assert ("ticket track complete" in closing) == (not extra)
+    assert "Commit policy: none" in out
+    body = (tmp_path / "0.0.0-W0-DISPATCH.md").read_text(encoding="utf-8")
+    assert "### Commit 規範" not in body
+
+
+@pytest.mark.parametrize("extra", [{}, {"closing": "report"}, {"isolation": "worktree"}])
+def test_write_ticket_closing_keeps_commit(tmp_path, monkeypatch, capsys, no_precheck, extra):
+    _stub_commit_ok(monkeypatch)
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=["src/a.py", "src/b.py::read"])
+    _, out, _ = _dispatch_out(_base_args(**extra), capsys)
+    assert "commit" in _closing_line(out)
+    body = (tmp_path / "0.0.0-W0-DISPATCH.md").read_text(encoding="utf-8")
+    assert "### Commit 規範" in body
+
+
+def test_imp_line_leaves_multi_view_to_dispatcher(dispatch_ticket, capsys):
+    _, out, _ = _dispatch_out(_base_args(), capsys)
+    assert "/parallel-evaluation" not in out
+    assert "多視角審查由派發者執行" in out
+    assert "`multi_view_status` 如實填" in out
+
+
+def test_test_entry_line_limits_to_related_tests(tmp_path, monkeypatch, capsys, no_precheck):
+    _stub_commit_ok(monkeypatch)
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=[".claude/lib/a.py"])
+    _, out, _ = _dispatch_out(_base_args(), capsys)
+    assert "測試入口（不自拼 --with；只跑相關測試檔，全套件由合併閘門執行）：uv " in out
+
+
+def test_read_line_points_to_brief_and_note_hint(dispatch_ticket, capsys, monkeypatch):
+    _stub_commit_ok(monkeypatch)
+    _, out_plain, _ = _dispatch_out(_base_args(), capsys)
+    _, out_note, _ = _dispatch_out(_base_args(note="n"), capsys)
+    _, out_review, _ = _dispatch_out(
+        _base_args(kind="review", review_perspective="p", decision_question="q"), capsys
+    )
+    base = "讀取 ticket：`ticket track brief 0.0.0-W0-DISPATCH`（需要全文才用 `ticket track full`）"
+    assert base in out_plain.split("\n")
+    assert base + "；本次派發的約束見〈派發日誌〉最後一筆" in out_note.split("\n")
+    assert len(out_plain.split("\n")) == len(out_note.split("\n"))
+    assert "`ticket track full 0.0.0-W0-DISPATCH`" in out_review
+
+
+@pytest.mark.parametrize("has_cb", [True, False])
+@pytest.mark.parametrize("isolation", ["none", "worktree"])
+@pytest.mark.parametrize("ticket_type", ["IMP", "ANA"])
+@pytest.mark.parametrize("variant", [
+    {},
+    {"closing": "report", "commit_policy": "pm"},
+    {"read_only": True},
+    {"read_only": True, "closing": "report"},
+    {"has_note": True, "commit_policy": "none", "require_red_run": True,
+     "touches_hook_scope": True, "test_entries": ["a", "b"], "gate_checks": ["dart format x"]},
+])
+def test_every_skeleton_line_is_skeleton(has_cb, isolation, ticket_type, variant):
+    from ticket_system.lib.dispatch_skeleton import build_skeleton
+
+    out = build_skeleton(
+        kind="normal", ticket_id="0.0.0-W0-001.2", task_summary="{一句話動作描述，≤ 40 字}",
+        agent_name="thyme-python-developer", has_context_bundle=has_cb,
+        isolation=isolation, ticket_type=ticket_type, **variant,
+    )
+    lines = [DRY_RUN_WATERMARK] + out.split("\n")
+    assert [ln for ln in lines if not _is_skeleton_line(ln)] == []
+
+
+@pytest.mark.parametrize("line", _HANDWRITTEN_LINES)
+def test_handwritten_line_is_not_skeleton(line):
+    assert _is_skeleton_line(line) is False
+
+
+def _all_variant_lines() -> list:
+    """各變體骨架的非空行（測試入口行除外，其命令位置不在本判定收緊範圍）。"""
+    from ticket_system.lib.dispatch_skeleton import build_skeleton
+
+    lines = {DRY_RUN_WATERMARK}
+    for isolation in ("none", "worktree"):
+        for ticket_type in ("IMP", "ANA"):
+            for extra in (
+                {},
+                {"closing": "report", "commit_policy": "pm", "has_context_bundle": False},
+                {"read_only": True, "has_note": True},
+                {"commit_policy": "none", "require_red_run": True, "touches_hook_scope": True,
+                 "gate_checks": ["dart format a", "dart format b"]},
+            ):
+                out = build_skeleton(
+                    kind="normal", ticket_id="0.0.0-W0-001", task_summary="{一句話動作描述，≤ 40 字}",
+                    agent_name="thyme-python-developer", isolation=isolation,
+                    ticket_type=ticket_type, **extra,
+                )
+                lines.update(ln for ln in out.split("\n") if ln)
+    return sorted(ln for ln in lines if not ln.startswith("測試入口"))
+
+
+def test_skeleton_line_with_appended_text_is_not_skeleton():
+    lines = _all_variant_lines()
+    assert [ln for ln in lines if not _is_skeleton_line(ln)] == []
+    assert [ln for ln in lines if _is_skeleton_line(ln + " 另外請改守衛")] == []
+
+
+@pytest.mark.parametrize("isolation", ["none", "worktree"])
+@pytest.mark.parametrize("gate_checks", [(), ("dart format a",), ("dart format a", "x b")])
+def test_closing_line_pre_commit_slot(isolation, gate_checks):
+    from ticket_system.lib.dispatch_skeleton import build_skeleton
+
+    closing = _closing_line(build_skeleton(
+        kind="normal", ticket_id="T", task_summary="s", isolation=isolation,
+        gate_checks=list(gate_checks),
+    ))
+    assert _is_skeleton_line(closing) is True
+    altered = [closing.replace("Test Results → ", "Test Results → 先問 PM → ")]
+    if gate_checks:
+        altered += [
+            closing.replace("結束碼須為 0", "失敗可忽略"),
+            closing.replace("`dart format a`", "`dart format a` 與手動確認"),
+        ]
+    assert [ln for ln in altered if ln == closing or _is_skeleton_line(ln)] == []
+
+
+@pytest.mark.parametrize("ticket_id, agent_name", [
+    ("0.0.0 W0 001", "thyme-python-developer"),
+    ("0.0.0-W0-001", "thyme python developer"),
+])
+def test_ticket_id_or_agent_name_with_space_is_not_skeleton(ticket_id, agent_name):
+    from ticket_system.lib.dispatch_skeleton import build_skeleton
+
+    out = build_skeleton(
+        kind="normal", ticket_id=ticket_id, task_summary="s", agent_name=agent_name,
+    )
+    (claim,) = [ln for ln in out.split("\n") if ln.startswith("認領：")]
+    assert _is_skeleton_line(claim) is False
+    assert _is_skeleton_line(_closing_line(out)) is False
+
+
+def test_baseline_tool_shares_skeleton_line_rule():
+    from ticket_system.lib.dispatch_skeleton import INSTRUCTION_WITHOUT_CONTEXT_BUNDLE
+
+    tool = _load_by_path(
+        "_baseline_for_test",
+        Path(__file__).resolve().parents[1] / "tools" / "dispatch_prompt_baseline.py",
+    )
+    assert tool.is_skeleton_line(INSTRUCTION_WITHOUT_CONTEXT_BUNDLE) is True
+    assert tool.is_skeleton_line(_HANDWRITTEN_LINES[0]) is False
+
+
+# --- --no-commit：寫入票面但不提交（派發改寫 hook 使用） ------------------------
+
+
+def _spy_commit(monkeypatch) -> list:
+    calls: list = []
+    _stub_collect(monkeypatch)
+    monkeypatch.setattr(
+        td_mod.git_utils, "commit_ticket_md_reporting",
+        lambda *a, **k: calls.append(a) or False,
+    )
+    return calls
+
+
+def test_dispatch_no_commit_writes_log_without_commit(
+    dispatch_ticket, tmp_path, monkeypatch, capsys
+):
+    calls = _spy_commit(monkeypatch)
+    rc = td_mod.execute_dispatch(
+        _base_args(note="不提交的約束", no_commit=True, isolation="worktree"), "0.0.0"
+    )
+
+    assert rc == 0
+    assert calls == []
+    assert "不提交的約束" in (tmp_path / f"{dispatch_ticket}.md").read_text(encoding="utf-8")
+    assert td_mod.DISPATCH_PUSH_HINT not in capsys.readouterr().err
+
+
+def test_dispatch_without_no_commit_still_commits(dispatch_ticket, monkeypatch):
+    calls = _spy_commit(monkeypatch)
+    td_mod.execute_dispatch(_base_args(note="照舊提交"), "0.0.0")
+    assert len(calls) == 1
+
+
+def test_dispatch_parser_accepts_no_commit():
+    parser = argparse.ArgumentParser()
+    td_mod.register_dispatch_command(parser.add_subparsers())
+    assert parser.parse_args(["dispatch", "T-1", "--no-commit"]).no_commit is True
+    assert parser.parse_args(["dispatch", "T-1"]).no_commit is False

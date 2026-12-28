@@ -112,8 +112,9 @@ from .track_acceptance import (
     execute_resolve_spawn_request,
 )
 # 導入 dispatch 子命令（派發即落票：--note 落票 + normal/review 骨架輸出）
+from .track_brief import execute_brief, register_brief
 from .track_dispatch import execute_dispatch, register_dispatch_command
-from .track_commit import execute_commit, register_commit_command
+from .track_commit import execute_commit, execute_commit_files, register_commit_command
 from .track_move_lines import execute_move_lines, register_move_lines_command
 # 導入 PC-093-exempt marker 補標記子命令
 from .track_exempt_marker import execute_add_exempt_marker
@@ -301,7 +302,7 @@ def _execute_claim(args: argparse.Namespace, version: str) -> int:  # type: igno
 
 
 def _print_self_modification_hint(version: str, ticket_id: str) -> None:
-    """claim 成功後若 where.files 命中自我修改類路徑，輸出授權提醒（不阻擋）。
+    """claim 成功後若 where.files 命中自我修改類路徑，輸出提醒（不阻擋）。
 
     判定例外寫 stderr 後放行（quality-baseline 規則 4）。
     """
@@ -497,6 +498,7 @@ def _create_version_agnostic_handlers() -> dict:
         "topic": execute_topic,
         "topic-backfill-list": execute_topic_backfill_list,
         "topic-backfill-assign": execute_topic_backfill_assign,
+        "commit-files": execute_commit_files,
     }
 
 
@@ -535,6 +537,7 @@ def _create_command_handlers() -> dict:
         "chain": execute_chain,
         "deps": execute_deps,
         "full": execute_full,
+        "brief": execute_brief,
         # show 為 full 的 alias（<ticket-id> / <ticket-id> 落差 2：對齊 git/docker/kubectl 慣例）
         "show": execute_full,
         "log": execute_log,
@@ -873,7 +876,8 @@ def _register_lifecycle_commands(
         "--record",
         help="核對紀錄，一行一筆：甲N｜通過｜依據、甲N｜不適用｜理由、"
              "錨點｜路徑｜檔內字串、新建｜路徑、聚合｜理由、豁免｜檢查項 id｜理由、"
-             "移除｜符號（要刪除或改名者各一行）或移除｜無",
+             "移除｜符號（要刪除或改名者各一行）或移除｜無、"
+             "行為｜固定字面（必填，可多行）或行為｜無｜理由、行為豁免｜檔或目錄/｜理由",
     )
     p_mark_prepared.add_argument("--dry-run", dest="dry_run", action="store_true",
                                  help="只執行驗證，不寫票、不提交")
@@ -1840,6 +1844,7 @@ def _register_all_subcommands(
     register_dispatch_command(track_subparsers)
     register_commit_command(track_subparsers)
     register_move_lines_command(track_subparsers)
+    register_brief(track_subparsers)
 
 
 def _register_global_state_commands(

@@ -13,11 +13,16 @@ import pytest
 from ticket_system.lib.prepared_record import (
     CHECK_ITEM_IDS,
     compute_fingerprint,
+    find_literal_hits,
     parse_record,
     validate_record,
 )
 
-ITEM_LINES = [f"{item}｜通過｜讀過 lib/a.py" for item in CHECK_ITEM_IDS]
+# 行為行附在核對項之後，讓各案例的「完整紀錄」只需沿用 ITEM_LINES
+ITEM_LINES = [
+    *(f"{item}｜通過｜讀過 lib/a.py" for item in CHECK_ITEM_IDS),
+    "行為｜無｜測試用紀錄",
+]
 ANCHOR_A = "錨點｜lib/a.py｜def alpha"
 NEW_FILE = "新建｜lib/new.py"
 
@@ -328,6 +333,20 @@ def test_removal_lines_are_collected_once_each():
     assert record.no_removal is False
     assert record.errors == []
     assert parse_record("移除｜無").no_removal is True
+
+
+def test_behavior_lines_keep_the_whole_literal():
+    record = parse_record("行為｜rc (1) ｜ 說明\n行為｜alpha\n行為｜alpha\n行為豁免｜docs/｜理由｜含分隔符")
+    assert record.behaviors == ["rc (1) ｜ 說明", "alpha"]
+    assert record.behavior_exemptions == {"docs/": "理由｜含分隔符"}
+    assert record.errors == []
+    assert parse_record("行為｜無｜純重構").no_behavior is True
+
+
+def test_find_literal_hits_is_usable_without_a_record(repo):
+    root, base = repo
+    assert find_literal_hits(root, base, "def alpha") == ["lib/a.py"]
+    assert find_literal_hits(root, base, "def gamma") == []
 
 
 # ---- 指紋 ----

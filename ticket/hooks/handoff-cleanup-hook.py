@@ -9,6 +9,10 @@ Handoff 交接檔案自動清理 Hook
 
 在 ticket track complete 命令執行成功後，自動清理對應 Ticket ID 的交接檔案。
 
+為何需要: 完成的票若留下 handoff 檔，下一個 session 會重做已完成的工作。
+來源: 不明，由行為反推
+對應規則: .claude/skills/ticket/references/handoff-command.md〈Session 結束時的使用方式〉
+
 功能:
 1. 監聽 PostToolUse Hook (Bash 工具)
 2. 識別 'ticket track complete' 成功的執行

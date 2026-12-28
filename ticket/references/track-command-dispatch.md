@@ -25,16 +25,58 @@ ticket track dispatch <ticket_id> --as <agent_name> --dry-run   # 只看骨架�
 | Flag | 預設 | 說明 |
 |------|------|------|
 | `--as` | 無 | 派發對象 agent 名稱，代入骨架 claim/complete 的 `--as` |
-| `--note` | 無 | 派發瞬間的暫態約束/步驟，帶時間戳寫入票的「派發日誌」子章節（`## Problem Analysis` 下 `### 派發日誌`）；**不進 Context Bundle** |
+| `--note` | 無 | 派發瞬間的暫態約束/步驟，帶時間戳寫入票的「派發日誌」子章節（`## Problem Analysis` 下 `### 派發日誌`）；**不進 Context Bundle**。帶本旗標時 normal 骨架的讀票行尾指向〈派發日誌〉最後一筆（不加行） |
 | `--kind` | `normal` | `normal`（含 claim/收尾協議完整骨架）／`review`（審查派發，不含 claim/收尾） |
 | `--task-summary` | 無 | 一句話動作描述（≤ 40 字），代入骨架任務段 |
 | `--review-perspective` | 無 | `--kind review` 專用：審查視角 |
 | `--decision-question` | 無 | `--kind review` 專用：裁決問題 |
 | `--commit-policy` | `agent` | `agent`（骨架嵌入精準 staging 制式句權威版全文，冪等寫入**票面 body**的「Commit 規範」子章節，非本檔章節）／`pm`（PM 統一 commit，agent 不執行）／`none`（本次派發不涉及 commit） |
-| `--isolation` | 無 | `worktree`（normal 骨架收尾句為 `ticket track commit <id> -m "..." --worktree <路徑> -- <檔案>`，只提交產品檔，收尾到 commit 為止並回報 PM；不含 complete 與 finish，complete 由 PM 於合併後在主 checkout 執行，權威為 `CLOSING_BY_ISOLATION`）／`none`（收尾 `complete`，與不帶逐字相同）。未帶且 where.files 寫入路徑含非豁免路徑（豁免清單同 `branch-verify-hook.py`：`.claude/`、`docs/`、`scripts/experiments/` 前綴與頂層檔）時 stderr 印 WARNING、照常輸出、exit 0；帶任一值視為 PM 已明示，不警告。判準見 `.claude/pm-rules/parallel-dispatch.md`〈派發位置判準（強制）〉 |
+| `--isolation` | 無 | `worktree`（normal 骨架收尾句為 `ticket track commit <id> -m "..." --worktree <路徑> -- <檔案>`，只提交產品檔，收尾到 commit 為止並回報 PM；不含 complete 與 finish，complete 由 PM 於合併後在主 checkout 執行，權威為 `CLOSING_BY_ISOLATION`）／`none`（收尾 `complete`，與不帶逐字相同）。未帶且 where.files 寫入路徑含非豁免路徑（逐一以 `branch-verify-hook.py` 的 `is_exempt_path_on_protected_branch` 判定，`.claude/lib`、`hooks`、`skills` 的 `.py` 需要隔離；判定載入失敗時視為全部需要隔離）時 stderr 印 WARNING、照常輸出、exit 0；帶任一值視為 PM 已明示，不警告。where.files 全為 `::read` 時，各隔離值的收尾句都不含 commit，也不寫 Commit 規範子節。判準見 `.claude/pm-rules/parallel-dispatch.md`〈派發位置判準（強制）〉 |
 | `--closing` | 無 | 收尾模式。`complete`（代理人執行 `ticket track complete`）／`report`（normal 骨架收尾句止於 commit 並回報 PM，不含 `ticket track complete`，complete 由 PM 於合併後執行，權威為 `CLOSING_REPORT`）。未帶時照 `--isolation` 的既有收尾，骨架逐字不變；`complete` 與未帶相同；`report` 配 `--isolation worktree` 與只帶 worktree 逐字相同；`complete` 配 `--isolation worktree` 以結束碼 1 拒絕（stderr 說明「不能併用」，不寫票面、不輸出骨架）；`--kind review` 無作用 |
 | `--dry-run` | 關閉 | 只輸出骨架，不寫入票面（不落 `--note`、不冪等寫入「Commit 規範」與「結案前提」子節、不呼叫派發前檢查）；輸出首行加浮水印 `[DRY-RUN 未落票]`；預設行為（非 dry-run）不變 |
+| `--no-commit` | 關閉 | 照常寫入票面但不提交（派發改寫 hook 使用；寫入內容隨代理人 `claim` 一併提交）。hook 內提交會讓目標票與 origin/main 不同步，使 worktree 派發被 `worktree-commit-before-dispatch-hook` 擋下 |
 | `--version` | 無 | 指定版本（預設自動偵測 active 版本） |
+
+### 派發改寫 hook
+
+`.claude/hooks/agent-dispatch-rewrite-hook.py`（PreToolUse，matcher `Agent`）把手寫派發 prompt 換成本命令的骨架，個別內容存入該票〈派發日誌〉。接手條件定義在 `.claude/lib/dispatch_rewrite.py`，長度守衛讀同一份判定並在接手時讓位。
+
+接手條件（全部成立）：
+
+- 首個非空行整行為 `Ticket: <票號>`
+- 含認領行，或除骨架行外沒有其他內容。認領行是以下任一：
+  - CLI 骨架的 `認領：` 行
+  - 手寫行同時符合兩項：含 `ticket track claim <首行票號>`（票號完整相符，可用反引號包住），且該行沒有否定詞（不要、不得、不可、不需、不用、不應、不准、無須、勿、禁止、別、do not、don't；英文不分大小寫，don't 的直引號與彎引號都認）
+- 只提到命令、帶別張票或否定句都不算認領行；判不準時不接手
+- 不是完整骨架（有認領與收尾行、沒有個別行）
+- `subagent_type` 非空，且票的狀態為 `pending`
+
+不接手的派發原樣送出，超過 30 行照舊由長度守衛擋下。完整骨架只改了測試入口行、票號或代理人名時也不接手，原文原樣送達。
+
+對照表（原 prompt 到本命令旗標）：
+
+| 原 prompt | 本命令 |
+|---|---|
+| `subagent_type` | `--as` |
+| `Commit policy:` 行 | `--commit-policy`（沒有時為 `agent`） |
+| `isolation: worktree` | `--isolation worktree` |
+| 非 worktree，`收尾：` 行含 `ticket track complete` | `--closing complete`，否則 `--closing report` |
+| `## 任務` 下一行的手寫文字 | `--task-summary`（沒有時帶固定句「依票面 what 執行；〈派發日誌〉有內容時一併照最後一筆」） |
+| 與重新產生的骨架不同的行（預覽失敗時為整份原文；未填寫的任務摘要佔位行兩種情況都不存） | `--note`，各行以「；」相接 |
+
+失敗處理：接手後命令結束碼非 0、輸出不是骨架、逾時（預覽與正式寫入各 25 秒，註冊逾時 60 秒）或 hook 例外，一律以結束碼 2 擋下，派發沒有送出。預覽失敗例外，只會改為保留整份原文並繼續。擋下後〈派發日誌〉可能已寫入這次的內容：
+
+1. 看最後一筆：`ticket track log <票號> --section "Problem Analysis"`
+2. 查原因：`ticket track dispatch <票號> --as <代理人> --dry-run`
+3. 排除後以同一 prompt 再次呼叫 Agent
+
+**auto mode 不給判定時重送一次**：平台在 hook 改寫前審查派發，改寫後可能回報 `gave no verdict for Agent: a hook changed this call's input after auto mode reviewed it`。這表示審查沒涵蓋改寫後的內容，不是判定動作有風險；派發沒有送出。
+
+1. 下一則回應以訊息印出的整份輸入原樣再呼叫一次 Agent（prompt 已是完整骨架，hook 不再改寫）。同一則回應只放這類重送，不放其他呼叫。
+2. 不用補寫〈派發日誌〉：第一次改寫時已寫入，重送不會多寫一筆。
+3. 再被擋就停手告訴用戶，不改寫法、不換工具。
+
+要避開這次重送，先執行 `ticket track dispatch`，把印出的骨架直接當 prompt；完整骨架不會被改寫。
 
 ### 骨架去向
 
@@ -374,6 +416,8 @@ ticket track mark-prepared <ticket_id> --as <核對者> --clear
 | 聚合 | `聚合｜<理由>` | 只在既有寫入檔全為聚合檔時必填 |
 | 豁免 | `豁免｜<檢查項 id>｜<理由>` | 確認為誤報的 fail 項各一行，理由不可空白；屬實的先修票面。用法見〈前置檢查與豁免〉 |
 | 移除 | `移除｜<符號>` 或 `移除｜無` | 要刪除或改名的符號各一行；沒有則寫 `移除｜無`。引用檔須全部列入 `where.files`。不是必填，見〈移除或改名的符號〉 |
+| 行為 | `行為｜<固定字面>` 或 `行為｜無｜<理由>` | 必填。命中檔須列入 `where.files` 或豁免，見〈行為關鍵字〉 |
+| 行為豁免 | `行為豁免｜<檔路徑或以 / 結尾的目錄>｜<理由>` | 命中但不需納入的檔或目錄各一行，理由不可空白 |
 
 - **存在與否**以主 checkout 的 HEAD 判定；工作區已建立但未提交的檔視為不存在。
 - **聚合檔**的權威是 `ticket_system/lib/file_contention.py` 的 `is_aggregate_file`，例如 `CHANGELOG.md`、`settings.json`、`todolist.yaml`、檔名含小寫 `index` 的 JSON、Markdown、YAML 檔。skill 的版號住址（`SKILL.md`、`pyproject.toml`、`__init__.py`、`uv.lock`）與 changelog 片段不是聚合檔，已存在時仍須寫錨點。
@@ -386,7 +430,22 @@ ticket track mark-prepared <ticket_id> --as <核對者> --clear
 錨點｜lib/report.py｜def render_table
 新建｜tests/test_report.py
 移除｜render_rows
+行為｜--no-header
+行為豁免｜docs/archive/｜封存文件，不隨本票改寫
 ```
+
+### 行為關鍵字
+
+行為關鍵字是本票要改的旗標、訊息字面、結束碼說明、清單項名稱或規則名稱，也就是別處會照抄或比對的字面。每個 `行為｜<固定字面>` 行，命令在基準 commit 以 `git grep -lF` 查命中檔；命中而不在 `where.files`（含 `::read`）也沒有豁免的檔逐一列出，並拒絕標記。怎麼選字面見 `.claude/references/implementation-ticket-readiness.md`〈使用端盤點〉。
+
+- **必填**：紀錄沒有任何行為行時拒絕。沒有會被別處引用的字面時寫 `行為｜無｜<理由>`，不可與字面行同時出現。
+- **字面**：第一個分隔符之後的整段，可含空白、括號與 `｜`；固定字串比對，不做整詞比對。
+- **查詢範圍**：全部受版控的文字檔，文件與測試都查（與移除行不同）。排除 `docs/work-logs/`、`docs/changelog.d/`、`.claude/migration-backups/`、檔名為 `CHANGELOG.md` 的檔；二進位檔不查。
+- **查無即拒絕**：拼字有誤時更正；本票新增的字面不寫行為行。
+- **查詢失敗即拒絕**：`git grep` 結束碼非 0 且非 1、stderr 有輸出，或無法執行。
+- **輸出上限**：單一字面未處理的命中超過 40 檔時，列前 40 檔並寫明另有幾檔，仍拒絕標記；改用較長的字面，或以目錄寫行為豁免。
+- **豁免路徑沒有命中**：在 stderr 印提示，不影響結束碼。
+- **只在標記時檢查**：`prepared-status` 不重驗紀錄，沒有行為行的既有紀錄狀態不變。
 
 ### 移除或改名的符號
 
@@ -411,8 +470,9 @@ ticket track mark-prepared <ticket_id> --as <核對者> --clear
 | 票 | 不是 pending 的 IMP 票；票面沒有 Problem Analysis 章節 |
 | 執行位置 | 在 linked worktree 內執行。基準以主線為準，須在主 checkout 執行 |
 | 基準 | commit 不存在，或不是主 checkout HEAD 的祖先。此時核對項、路徑、錨點、新建、聚合都不查，修正基準後要再跑一次 |
-| 紀錄格式 | 不認得的行、核對項或豁免項重複、錨點缺路徑或字串、新建缺路徑、豁免缺 id 或理由、豁免理由整段仍是 `<…>` 佔位字、移除行缺符號或仍是佔位字、`移除｜無` 與符號行並存、符號含空白或括號 |
+| 紀錄格式 | 不認得的行、核對項或豁免項重複、錨點缺路徑或字串、新建缺路徑、豁免缺 id 或理由、豁免理由整段仍是 `<…>` 佔位字、移除行缺符號或仍是佔位字、`移除｜無` 與符號行並存、符號含空白或括號、行為行缺字面或理由、行為豁免缺路徑或理由或重複、行為的字面或理由仍是佔位字、`行為｜無` 與字面行並存 |
 | 移除符號 | 引用檔未列入 `where.files`；符號在基準的程式與設定檔中查無；引用查詢失敗 |
+| 行為字面 | 缺行為行；命中檔未列入 `where.files` 也沒有豁免；字面查無命中；查詢失敗 |
 | 核對項 | 缺代號、結果不是通過或不適用、依據空白 |
 | 路徑寫法 | 目錄宣告、萬用字元、指向 repo 之外、不是正規寫法 |
 | 錨點 | 指向的檔不是本票寫入檔；既有寫入檔缺錨點；字串不在基準內容中；寫入檔在基準之後才出現 |

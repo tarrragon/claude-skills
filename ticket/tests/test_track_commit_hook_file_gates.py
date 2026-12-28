@@ -204,6 +204,37 @@ def test_schema_expected_value_unavailable_fails_open(repo, uv, capsys):
     assert "無法計算預期 schema" in err
 
 
+def _assert_json_omitted(repo, head, rc, out):
+    _assert_rejected(repo, head, rc, out)
+    assert "不在本次提交內" in out and f"檔案清單加上 {SCHEMA_JSON}" in out
+
+
+def test_regenerated_schema_json_not_listed_blocks(repo, uv, capsys):
+    uv.schema(0, {"v": 2})
+    _write(repo, SCHEMA_JSON, json.dumps({"v": 2}))
+    head = _git(repo, "rev-parse", "HEAD")
+    rc, out, _err = _commit(capsys, SCHEMA_PY)
+    _assert_json_omitted(repo, head, rc, out)
+
+
+def test_regenerated_schema_json_listed_commits(repo, uv, capsys):
+    uv.schema(0, {"v": 2})
+    _write(repo, SCHEMA_JSON, json.dumps({"v": 2}))
+    rc, out, _err = _commit(capsys, SCHEMA_PY, SCHEMA_JSON)
+    assert rc == 0, out
+    assert json.loads(_git(repo, "show", f"HEAD:{SCHEMA_JSON}")) == {"v": 2}
+
+
+def test_commit_files_regenerated_schema_json_not_listed_blocks(repo, uv, capsys):
+    _git(repo, "checkout", "-q", "-b", "feat")  # 保護分支上 commit-files 不收核心 .py
+    uv.schema(0, {"v": 2})
+    _write(repo, SCHEMA_JSON, json.dumps({"v": 2}))
+    head = _git(repo, "rev-parse", "HEAD")
+    rc = tc.execute_commit_files(
+        argparse.Namespace(message="m", files=[SCHEMA_PY], worktree=None))
+    _assert_json_omitted(repo, head, rc, capsys.readouterr().out)
+
+
 # 舊版 hook：能載入、能建 logger，但沒有判定函式
 _OLD_GATE = "import logging\nHOOK_NAME = 'old'\nsetup_hook_logging = logging.getLogger\n"
 

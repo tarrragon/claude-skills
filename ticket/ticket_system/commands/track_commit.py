@@ -9,9 +9,12 @@ ticket track commit 子命令
 
 用法：
     ticket track commit <ticket-id> -m <message> -- <exact files...>
+    ticket track commit-files -m <message> -- <exact files...>
 
-檔案清單須為 ticket where.files（寫入意圖）宣告路徑的子集，超出宣告範圍
-一律拒絕提交（不部分提交、不自動裁切清單）。
+commit 的檔案清單須為 ticket where.files（寫入意圖）宣告路徑的子集，超出
+宣告範圍一律拒絕提交（不部分提交、不自動裁切清單）。commit-files 供沒有
+對應票的提交，不檢查 where.files，改為逐檔列出並拒絕保護分支上的核心 .py。
+兩者的訊息皆可用 -F <path> 自檔案讀取。
 """
 if __name__ == "__main__":
     import sys
@@ -34,6 +37,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Callable, Dict, Iterator, List, Optional, Set, Tuple
 
+from ticket_system.lib.claude_lib_loader import find_claude_dir, load_claude_lib
+from ticket_system.lib.command_tracking_messages import TrackMessages
 from ticket_system.lib.commit_attribution import apply_attribution
 from ticket_system.lib.file_conflict import files_intersect, parse_file_intent, write_files
 from ticket_system.lib.git_ops import (
@@ -78,9 +83,13 @@ GATE_REJECTION_GUIDANCE = (
     "[NEXT] 提交前檢查未通過，未提交；不得改走 fallback（裸 git commit），"
     "也不要原樣重跑；依上方訊息修正後重新提交。"
 )
+# 相對於 .claude/ 的守衛模組路徑
+GUARD_SCOPE_MODULE = "hooks/bare_commit_guard/staged_scope.py"
+GUARD_MESSAGES_MODULE = "hooks/bare_commit_guard/messages.py"
 HOOK_TEST_GATE = ".claude/hooks/hooks-test-gate-hook.py"
 SCHEMA_GATE = ".claude/hooks/tracking-schema-json-staleness-guard-hook.py"
 SCHEMA_SOURCE = ".claude/skills/doc/doc_system/core/tracking_schema.py"
+SCHEMA_JSON = ".claude/skills/doc/doc_system/core/tracking_schema.json"
 _HOOK_FILE_RE = re.compile(r"\.claude/hooks/([\w.\-]+\.py)")
 GUARD_RELAY_HEADER = "[track commit] reference-transaction 輸出："
 # 環境性失敗：隔離索引機制本身故障，範圍判準已通過。
@@ -444,7 +453,13 @@ def _schema_block(files: List[str], repo_root: str) -> Optional[str]:
         logger.info("track commit 呼叫判定：%s", SCHEMA_SOURCE)
         logger.addHandler(relay)
         try:
-            return gate.evaluate_schema_staleness(Path(repo_root), logger)
+            root = Path(repo_root)
+            load_committed = None
+            if SCHEMA_JSON not in files:
+                # 清單沒有 JSON：提交後沿用 HEAD 版本
+                load_git_schema = gate.load_git_schema
+                load_committed = lambda: load_git_schema(root, "HEAD", logger)  # noqa: E731
+            return gate.evaluate_schema_staleness(root, logger, load_committed)
         finally:
             logger.removeHandler(relay)
     except (Exception, SystemExit) as exc:  # noqa: BLE001 — 沿用原 hook 的 fail-open，原因寫 stderr
@@ -519,18 +534,261 @@ def _commit_if_unchanged(paths: List[str], repo_root: str) -> Callable[..., Dict
     return commit
 
 
+def _resolve_message(args: argparse.Namespace) -> Optional[str]:
+    """取得提交訊息（-F 檔案內容原樣，或 -m 各段）；不可用時印原因並回傳 None。"""
+    path = getattr(args, "message_file", None)
+    if not path:
+        joined = _join_message_parts(args.message)
+        if joined is None:
+            print("[ERROR] -m 訊息為空或僅空白，拒絕提交")
+        return joined
+    try:
+        with open(path, encoding="utf-8", newline="") as fh:
+            content = fh.read()
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"[ERROR] 無法讀取 -F {path}：{exc}，拒絕提交")
+        return None
+    if not content.strip():
+        print(f"[ERROR] -F {path} 內容為空或僅空白，拒絕提交")
+        return None
+    return content
+
+
+def _print_invalid_worktree(worktree: Optional[str]) -> None:
+    print(
+        f"[ERROR] --worktree {worktree} 不是合法的 git 目錄，或不屬本 repo 的 "
+        "git worktree list（rev-parse／worktree list 失敗亦拒絕），拒絕提交"
+    )
+
+
+def _print_unsafe_paths(unsafe: List[str]) -> None:
+    print(
+        "[ERROR] 以下檔案是 symlink 或解析後落在 repo 之外，拒絕提交：\n"
+        + "\n".join(f"  - {f}" for f in unsafe)
+        + "\n"
+        + CRITERIA_REJECTION_GUIDANCE
+    )
+
+
+def _print_gate_blocks(blocks: List[str]) -> None:
+    print("[ERROR] 提交前檢查未通過，拒絕提交：\n" + "\n\n".join(blocks)
+          + "\n" + GATE_REJECTION_GUIDANCE)
+
+
+def _core_py_block(files: List[str], repo_root: str) -> Optional[str]:
+    """保護分支上的清單含核心 .py 時回傳阻擋訊息；判定丟例外時 fail-closed。
+
+    沒有分支名（detached HEAD）或非保護分支回 None。
+    """
+    try:
+        git_utils = load_claude_lib("git_utils")
+        path_permission = load_claude_lib("path_permission")
+        ok, branch = git_utils.run_git_command(["branch", "--show-current"], cwd=repo_root)
+        if not ok:
+            return f"無法判定分支，拒絕提交：{branch}"
+        if not branch or not git_utils.is_protected_branch(branch):
+            return None
+        core = [f for f in files if path_permission.is_core_py_path(f, "")]
+    except Exception as exc:  # noqa: BLE001 — 無法判定等同未通過，原因隨阻擋訊息印出
+        sys.stderr.write(f"[track commit-files] 核心檔判定失敗：{type(exc).__name__}: {exc}\n")
+        return f"無法判定分支與檔案類別，拒絕提交：{type(exc).__name__}: {exc}"
+    if not core:
+        return None
+    return (
+        f"保護分支 {branch} 上不可提交核心 .py：{', '.join(core)}。"
+        "請在 linked worktree 內提交，再經合併閘門合入"
+    )
+
+
+def _commit_and_report(
+    paths: List[str],
+    message: str,
+    label: str,
+    repo_root: str,
+    log_path: Optional[str] = None,
+    append_lines: Optional[Dict[str, AppendSpec]] = None,
+) -> int:
+    """補歸屬 trailer、隔離索引提交並印出結果；回傳結束碼。"""
+    message, attribution_warning = apply_attribution(message, repo_root)
+    if attribution_warning:
+        print(attribution_warning)
+    result = commit_files_isolated_with_retry(
+        _commit_if_unchanged(paths, repo_root),
+        paths,
+        message,
+        label,
+        repo_root,
+        log_path=log_path or os.path.join(repo_root, paths[0]),
+        append_lines=append_lines or None,
+        relay_header=None,
+    )
+    status = result["status"]
+    if status == "committed":
+        print(f"[OK] 已提交 {result['commit_sha']}")
+        for p in list(paths) + list(append_lines or {}):
+            print(f"  - {p}")
+        _relay_guard_stderr(result)
+        return 0
+    if status == "empty":
+        # 3-H 案 3：主倉庫 cwd 對 linked worktree 內的變更零感知，未帶
+        # --worktree 時空 tree 短路與「內容真的與 HEAD 相同」同形，僅憑
+        # exit code 0 無法區分。明確在 stdout 提示，避免代理人把此 exit 0
+        # 誤判為「已提交」（危險答案：exit 0 判定成功 -> complete -> worktree
+        # 分支零 commit）。
+        print(
+            "[INFO] 檔案內容與 HEAD 相同，無需提交（空 tree 短路）。"
+            "若變更實際發生在 linked worktree 但未帶 --worktree，"
+            "本命令對該變更零感知；請確認已加 --worktree <worktree 絕對路徑>。"
+        )
+        return 0
+
+    print(f"[ERROR] 提交失敗：{result['error']}")
+    failure_kind = result.get("failure_kind")
+    if failure_kind == FAILURE_HOOK_REJECTED:
+        print(HOOK_REJECTION_GUIDANCE)
+    elif failure_kind == FAILURE_WORKTREE_CHANGED:
+        print(WORKTREE_CHANGED_GUIDANCE)
+    elif classify_failure(failure_kind) == FAILURE_CRITERIA:
+        print(CRITERIA_REJECTION_GUIDANCE)
+    else:
+        print(ENVIRONMENT_FAILURE_GUIDANCE)
+    return 1
+
+
+def _checkout_dispatches(repo_root: str, logger: logging.Logger) -> List[Dict]:
+    """本次提交 checkout 的活躍派發；取得順序與裸提交守衛 main() 相同。"""
+    scope = load_claude_lib("dispatch_scope")
+    state_root = get_ticket_state_root()
+    dispatches = scope.exclude_orphan_confirmed(
+        scope.filter_dispatches_for_checkout(
+            scope._get_active_dispatches_safe(state_root), Path(repo_root)
+        ),
+        state_root,
+        os.environ.get("CLAUDE_CODE_SESSION_ID", ""),
+        logger,
+    )
+    return scope._with_live_declared_files(dispatches, state_root, logger)
+
+
+def _load_guard_module(rel: str) -> ModuleType:
+    """自 CLI 所用的 .claude 載入守衛模組；不存在時拋例外（呼叫端 fail-closed）。"""
+    claude_dir = find_claude_dir("dispatch_scope.py")
+    module = None if claude_dir is None else _load_gate_module(rel, str(claude_dir))
+    if module is None:
+        raise FileNotFoundError(f"守衛模組 {rel} 不存在")
+    return module
+
+
+def _dispatch_scope_block(
+    files: List[str], repo_root: str
+) -> Tuple[Optional[str], List[Dict]]:
+    """回傳 ``(阻擋訊息, 過濾後的派發)``；範圍判定與裸提交守衛同一函式。
+
+    判定載入或執行丟例外時 fail-closed。
+    """
+    logger = logging.getLogger(__name__)
+    try:
+        dispatches = _checkout_dispatches(repo_root, logger)
+        if not dispatches:  # 同守衛 main()：無活躍派發時不做範圍判定
+            return None, dispatches
+        judge = _load_guard_module(GUARD_SCOPE_MODULE)
+        if judge._staged_scope_is_safe_for_bare_commit(files, dispatches, logger=logger):
+            return None, dispatches
+        messages = _load_guard_module(GUARD_MESSAGES_MODULE)
+        owners = messages._build_dispatch_mapping_block(
+            messages._map_files_to_dispatches(files, dispatches)
+        )
+    except Exception as exc:  # noqa: BLE001 — 無法判定等同未通過，原因隨阻擋訊息印出
+        sys.stderr.write(f"[track commit-files] 派發範圍判定失敗：{type(exc).__name__}: {exc}\n")
+        return f"無法判定派發範圍，拒絕提交：{type(exc).__name__}: {exc}", []
+    return (
+        "清單跨越進行中派發的宣告範圍，拒絕提交：\n"
+        f"{owners}\n"
+        "兩條路：\n"
+        "  1. 該票的檔改用 ticket track commit <票號> -m \"訊息\" -- <檔案>\n"
+        "  2. 若是遺留紀錄，先由派發它的 session 執行 ticket track dispatch-check --release"
+    ), dispatches
+
+
+def _warn_shared_with_dispatch(files: List[str], dispatches: List[Dict]) -> None:
+    """放行時列出同在進行中派發宣告內的檔案。"""
+    declared = {
+        parse_file_intent(str(f))[0]
+        for d in dispatches
+        for f in (d.get("files") or [])
+    }
+    shared = [f for f in files if any(files_intersect(f, d) for d in declared)]
+    if shared:
+        print(
+            "[WARNING] 以下檔案也在進行中派發的宣告內，提交會帶入該檔目前的全部內容："
+            + ", ".join(shared)
+        )
+
+
+def _refuses_listed_files(files: List[str], repo_root: str) -> bool:
+    """commit-files 的清單判定：symlink／repo 外、目錄、保護分支核心 .py；命中時印原因。"""
+    unsafe = unsafe_paths(files, repo_root, repo_root)
+    if unsafe:
+        _print_unsafe_paths(unsafe)
+        return True
+    directories = [f for f in files if os.path.isdir(os.path.join(repo_root, f))]
+    if directories:
+        print(f"[ERROR] 沒有票號的提交須逐檔列出，不接受目錄：{', '.join(directories)}")
+        return True
+    core_block = _core_py_block(files, repo_root)
+    if core_block:
+        print(f"[ERROR] {core_block}")
+        return True
+    return False
+
+
+def execute_commit_files(args: argparse.Namespace) -> int:
+    """`ticket track commit-files -m <msg> -- <files>`：沒有票號的隔離索引提交。
+
+    Returns:
+        0：commit 成功或空 tree 短路
+        1：訊息不可用 / worktree 不合法 / symlink 或 repo 外 / 含目錄 /
+           保護分支核心 .py 或無法判定 / 跨進行中派發宣告或無法判定 /
+           提交前檢查未通過 / 提交失敗
+    """
+    message = _resolve_message(args)
+    if message is None:
+        return 1
+    worktree = getattr(args, "worktree", None)
+    repo_root = _resolve_repo_root(worktree)
+    if repo_root is None:
+        _print_invalid_worktree(worktree)
+        return 1
+
+    files = list(dict.fromkeys(
+        _to_repo_relative(f, repo_root, repo_root) for f in args.files
+    ))
+    if _refuses_listed_files(files, repo_root):
+        return 1
+
+    scope_block, dispatches = _dispatch_scope_block(files, repo_root)
+    if scope_block:
+        print(f"[ERROR] {scope_block}")
+        return 1
+    _warn_shared_with_dispatch(files, dispatches)
+    blocks = _pre_commit_blocks(files, repo_root)
+    if blocks:
+        _print_gate_blocks(blocks)
+        return 1
+    return _commit_and_report(files, message, "commit-files", repo_root)
+
+
 def execute_commit(args: argparse.Namespace, version: str) -> int:
     """`ticket track commit <ticket-id> -m <msg> -- <files>`：驗證 files
     為 where.files 寫入子集後，透過 commit_files_isolated 隔離提交。
 
     Returns:
         0：commit 成功或空 tree 短路（視為成功，無需提交）
-        1：-m 任一段空白 / ticket 不存在 / where.files 未宣告 / 檔案超出宣告範圍 /
-           提交失敗
+        1：-m 任一段空白或 -F 不可用 / ticket 不存在 / where.files 未宣告 /
+           檔案超出宣告範圍 / 提交失敗
     """
-    joined_message = _join_message_parts(args.message)
+    joined_message = _resolve_message(args)
     if joined_message is None:
-        print("[ERROR] -m 訊息為空或僅空白，拒絕提交")
         return 1
 
     ticket = load_ticket(version, args.ticket_id)
@@ -541,10 +799,7 @@ def execute_commit(args: argparse.Namespace, version: str) -> int:
     worktree = getattr(args, "worktree", None)
     repo_root = _resolve_repo_root(worktree)
     if repo_root is None:
-        print(
-            f"[ERROR] --worktree {worktree} 不是合法的 git 目錄，或不屬本 repo 的 "
-            "git worktree list（rev-parse／worktree list 失敗亦拒絕），拒絕提交"
-        )
+        _print_invalid_worktree(worktree)
         return 1
 
     declared = set(write_files(ticket))
@@ -627,12 +882,7 @@ def execute_commit(args: argparse.Namespace, version: str) -> int:
         if f not in unsafe
     ]
     if unsafe:
-        print(
-            "[ERROR] 以下檔案是 symlink 或解析後落在 repo 之外，拒絕提交：\n"
-            + "\n".join(f"  - {f}" for f in unsafe)
-            + "\n"
-            + CRITERIA_REJECTION_GUIDANCE
-        )
+        _print_unsafe_paths(unsafe)
         return 1
     if not normalized_input:
         print(
@@ -664,71 +914,47 @@ def execute_commit(args: argparse.Namespace, version: str) -> int:
 
     blocks = _pre_commit_blocks(normalized_input, repo_root)
     if blocks:
-        print("[ERROR] 提交前檢查未通過，拒絕提交：\n" + "\n\n".join(blocks)
-              + "\n" + GATE_REJECTION_GUIDANCE)
+        _print_gate_blocks(blocks)
         return 1
 
-    message, attribution_warning = apply_attribution(joined_message, repo_root)
-    if attribution_warning:
-        print(attribution_warning)
-    result = commit_files_isolated_with_retry(
-        _commit_if_unchanged(normalized_input, repo_root),
+    return _commit_and_report(
         normalized_input,
-        message,
+        joined_message,
         args.ticket_id,
         repo_root,
         log_path=str(get_ticket_path(version, args.ticket_id)),
-        append_lines=append_lines or None,
-        relay_header=None,
+        append_lines=append_lines,
     )
-    status = result["status"]
-    if status == "committed":
-        print(f"[OK] 已提交 {result['commit_sha']}")
-        for p in list(normalized_input) + list(append_lines):
-            print(f"  - {p}")
-        _relay_guard_stderr(result)
-        return 0
-    if status == "empty":
-        # 3-H 案 3：主倉庫 cwd 對 linked worktree 內的變更零感知，未帶
-        # --worktree 時空 tree 短路與「內容真的與 HEAD 相同」同形，僅憑
-        # exit code 0 無法區分。明確在 stdout 提示，避免代理人把此 exit 0
-        # 誤判為「已提交」（危險答案：exit 0 判定成功 -> complete -> worktree
-        # 分支零 commit）。
-        print(
-            "[INFO] 檔案內容與 HEAD 相同，無需提交（空 tree 短路）。"
-            "若變更實際發生在 linked worktree 但未帶 --worktree，"
-            "本命令對該變更零感知；請確認已加 --worktree <worktree 絕對路徑>。"
-        )
-        return 0
 
-    print(f"[ERROR] 提交失敗：{result['error']}")
-    failure_kind = result.get("failure_kind")
-    if failure_kind == FAILURE_HOOK_REJECTED:
-        print(HOOK_REJECTION_GUIDANCE)
-    elif failure_kind == FAILURE_WORKTREE_CHANGED:
-        print(WORKTREE_CHANGED_GUIDANCE)
-    elif classify_failure(failure_kind) == FAILURE_CRITERIA:
-        print(CRITERIA_REJECTION_GUIDANCE)
-    else:
-        print(ENVIRONMENT_FAILURE_GUIDANCE)
-    return 1
+
+def _add_message_options(parser: argparse.ArgumentParser) -> None:
+    """-m 與 -F 擇一（必填）。"""
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "-m",
+        "--message",
+        dest="message",
+        action="append",
+        help="commit message；可重複給，各段以一個空行相接",
+    )
+    group.add_argument(
+        "-F",
+        "--file",
+        dest="message_file",
+        metavar="PATH",
+        help="自檔案讀取 commit message，內容原樣使用",
+    )
 
 
 def register_commit_command(subparsers: "argparse._SubParsersAction") -> None:
-    """註冊 commit 子命令。"""
+    """註冊 commit 與 commit-files 子命令。"""
     p_commit = subparsers.add_parser(
         "commit",
         help="以隔離索引提交 where.files 子集內的指定檔案（不觸碰共用 index）",
     )
     p_commit.add_argument("ticket_id", help="Ticket ID")
-    p_commit.add_argument(
-        "-m",
-        "--message",
-        dest="message",
-        required=True,
-        action="append",
-        help="commit message；可重複給，各段以一個空行相接",
-    )
+    p_commit.add_argument("--version", help=TrackMessages.ARG_VERSION)
+    _add_message_options(p_commit)
     p_commit.add_argument(
         "--worktree",
         dest="worktree",
@@ -746,3 +972,16 @@ def register_commit_command(subparsers: "argparse._SubParsersAction") -> None:
         nargs="+",
         help="欲提交的檔案路徑（須為 ticket where.files 寫入子集，超出範圍拒絕提交）",
     )
+
+    p_files = subparsers.add_parser(
+        "commit-files",
+        help="沒有票號的隔離索引提交，須逐檔列出（保護分支拒絕核心 .py）",
+    )
+    _add_message_options(p_files)
+    p_files.add_argument(
+        "--worktree",
+        dest="worktree",
+        default=None,
+        help="檔案實際變更所在的 linked worktree 絕對路徑",
+    )
+    p_files.add_argument("files", nargs="+", help="欲提交的檔案路徑（不接受目錄）")

@@ -129,6 +129,16 @@ def test_reporting_success_leaves_no_marker(repo):
     assert _markers(repo) == []
 
 
+def test_later_successful_commit_clears_marker(repo):
+    md = str(repo / f"{_TID}.md")
+    lock = _plant_ref_lock(repo)
+    git_utils.commit_ticket_md_reporting("append-log", md, _TID, "Solution")
+    assert len(_markers(repo)) == 1
+    lock.unlink()
+    assert git_utils.commit_ticket_md_reporting("append-log", md, _TID, "Solution") is False
+    assert _markers(repo) == []
+
+
 def test_reporting_final_failure_leaves_marker(repo):
     _plant_ref_lock(repo)
     git_utils.commit_ticket_md_reporting(

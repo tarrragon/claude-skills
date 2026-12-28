@@ -4,7 +4,7 @@ description: 'Use whenever the user wants to create, track, query, or manage tic
 argument-hint: '<subcommand> [args]'
 allowed-tools: Bash(ticket *), Read, Write, Edit, Grep, Glob
 metadata:
-  version: 2.59.1
+  version: 2.60.0
 ---
 
 # Ticket System
@@ -55,7 +55,7 @@ worktree 不隔離票務寫入，票務 CLI 實驗須用獨立 clone：見 `refe
      - 選法：先接手非 `[LIVE]` 的 in_progress 票，其餘依 `.claude/pm-rules/work-selection-priority.md`〈選票：只讀欄位排序〉；dashboard 的編號只是候選清單
      - `[LIVE]` 的 in_progress 票**不列入候選**（issue tarrragon/claude#78），只在回覆文字中提及（「N 張由其他 session 處理中」）
      - 回覆寫明選了哪張與依據，然後接手：
-       - 無標記 in_progress 任務 → `resume --list` 有列才 `ticket resume <selected_id>`；未列則 `ticket track full <selected_id>` 接手（票已 in_progress 無需 claim；收尾身份見 `track-command.md`「接手者收尾身份」）
+       - 無標記 in_progress 任務 → `resume --list` 有列才 `ticket resume <selected_id>`；未列則 `ticket track brief <selected_id>` 接手，需要全文才用 `full`（票已 in_progress 無需 claim；收尾身份見 `track-command.md`「接手者收尾身份」）
        - `[RECLAIMABLE]` 任務 → `ticket track reclaim <selected_id>`（dry-run 通過再 `--confirm`，見 `track-command.md`〈track reclaim 子命令〉）。拒絕：即停手回報 PM；持續拒絕非 bug
        - Ready 任務 → `ticket track claim <selected_id>`
      - 用戶指定了票，或要建立新 Ticket 時，照用戶的指示
@@ -105,6 +105,7 @@ worktree 不隔離票務寫入，票務 CLI 實驗須用獨立 clone：見 `refe
 | `track dispatch-readiness` | 派發前檢查認知負擔閾值與票面一致性；結束碼 2 要修正票面後重跑，不以拆票處置；檢查項與結束碼語意見 track-command.md〈track dispatch-readiness 子命令〉，與 `dispatch-check`／`dispatch-validate` 不共享 | `ticket track dispatch-readiness <id>` | — | — |
 | `track dispatch` | 派發並落票，輸出代理人 prompt 骨架，見 track-command.md〈track dispatch 子命令〉 | `ticket track dispatch <id> --as <agent> --dry-run` | — | — |
 | `track commit` | 隔離索引精確提交（files 為 `where.files` 子集），見 track-command.md〈track commit 子命令〉 | `ticket track commit <id> -m "..." -- {exact files}` | — | — |
+| `track commit-files` | 沒有票號的隔離索引提交，須逐檔列出；保護分支上拒絕核心 .py，見 track-command-commit.md〈track commit 子命令〉 | `ticket track commit-files -m "..." -- {exact files}` | — | — |
 | `track move-lines` | 依行範圍搬移文字並驗證行數守恆（src、dst 須在 `where.files` 內），見 track-command.md〈track move-lines 子命令〉 | `ticket track move-lines <id> --src <path> --lines 10-20 --dst <path> --at end` | — | — |
 | `track dispatch-check` | 列出目前活躍派發；`--release <handle或id>`／`--release-ticket <ticket_id>` 明示放棄恢復本 session 回合已結束的代理人，見 track-command.md〈track dispatch-check 子命令〉 | `ticket track dispatch-check` / `ticket track dispatch-check --release <handle>` | — | — |
 | `track mark-prepared`／`track prepared-status` | 標記、查詢實作票的備妥狀態，見 track-command-dispatch.md〈track mark-prepared 子命令〉〈track prepared-status 子命令〉 | `ticket track mark-prepared <id> --as <核對者> --at-commit <sha> --record "" --dry-run` / `ticket track prepared-status` | — | — |

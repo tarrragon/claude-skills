@@ -6,6 +6,7 @@ fixture 為 tmp_path 內的 git repo 加一張 pending IMP 票；命令經 track
 
 import argparse
 import json
+import re
 import subprocess
 
 import pytest
@@ -23,8 +24,10 @@ RECORD_LINES = [
     "錨點｜lib/a.py｜def alpha",
     "新建｜lib/new.py",
 ]
-RECORD = "\n".join(RECORD_LINES)
-ITEMS_ONLY = "\n".join(RECORD_LINES[: len(CHECK_ITEM_IDS)])
+NO_BEHAVIOR = "行為｜無｜測試用紀錄"
+RECORD_WITHOUT_BEHAVIOR = "\n".join(RECORD_LINES)
+RECORD = f"{RECORD_WITHOUT_BEHAVIOR}\n{NO_BEHAVIOR}"
+ITEMS_ONLY = "\n".join([*RECORD_LINES[: len(CHECK_ITEM_IDS)], NO_BEHAVIOR])
 PLACEHOLDER = "validate.acceptance-placeholder"
 WRITE_DECLARATION = "readiness.write-declaration"
 UNFILLED = ["[ ] 文件內容完整：包含標題、背景、正文、結論、附錄等 {N} 部分"]
@@ -670,3 +673,138 @@ def test_no_hint_when_declared_or_not_removing(env, capsys, strategy, record):
 ], ids=["none-and-symbol", "empty", "placeholder"])
 def test_malformed_removal_lines(env, capsys, symbols, expected):
     _assert_rejected(env, capsys, expected, record=_removal(*symbols))
+
+
+# ---------------------------------------------------------------------------
+# 行為關鍵字：命中檔須全部列入 where.files 或豁免
+# ---------------------------------------------------------------------------
+
+LITERAL = "[demo] 舊訊息 (rc=1)"
+DOC_FILE = "docs/guide.md"
+TEST_FILE = "tests/test_demo.py"
+
+
+def _behavior(*lines):
+    return "\n".join([RECORD_WITHOUT_BEHAVIOR, *lines])
+
+
+def test_unlisted_hits_are_listed_one_per_line(env, capsys):
+    """文件與測試都查；字面可含空白、括號與方括號，以固定字串比對。"""
+    _add_files(env, {DOC_FILE: f"{LITERAL}\n", TEST_FILE: f"MSG = '{LITERAL}'\n"})
+    before = env.ticket_file.read_bytes()
+    assert env.mark(record=_behavior(f"行為｜{LITERAL}")) == 1
+    lines = [line.strip() for line in capsys.readouterr().err.splitlines()]
+    assert DOC_FILE in lines and TEST_FILE in lines
+    assert env.ticket_file.read_bytes() == before
+
+
+def test_missing_behavior_line_explains_the_three_forms(env, capsys):
+    assert env.mark(record=RECORD_WITHOUT_BEHAVIOR) == 1
+    error = capsys.readouterr().err
+    assert "缺「行為」行" in error
+    for form in ("行為｜<固定字面>", "行為｜無｜<理由>", "行為豁免｜"):
+        assert form in error
+
+
+@pytest.mark.parametrize("entry", [TEST_FILE, f"{TEST_FILE}::read"], ids=["write", "read"])
+def test_listed_hits_print_nothing_more(env, capsys, entry):
+    _add_files(env, {TEST_FILE: f"{LITERAL}\n"})
+    env.write_ticket(where={"files": [*LISTED, entry]})
+    record = _behavior(f"行為｜{LITERAL}")
+    if not entry.endswith("::read"):
+        record += f"\n錨點｜{TEST_FILE}｜舊訊息"
+    assert env.mark(record=record) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert len(captured.out.splitlines()) == 1
+
+
+@pytest.mark.parametrize("target", [DOC_FILE, "docs/"], ids=["file", "directory"])
+def test_exempted_hits_pass(env, capsys, target):
+    _add_files(env, {DOC_FILE: f"{LITERAL}\n"})
+    record = _behavior(f"行為｜{LITERAL}", f"行為豁免｜{target}｜只是舉例")
+    assert env.mark(record=record) == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_excluded_paths_are_not_searched(env, capsys):
+    """工作日誌、變更片段、遷移備份與 CHANGELOG 不算使用端。"""
+    excluded = [
+        "docs/work-logs/note.md", "docs/changelog.d/x.md", ".claude/migration-backups/a.md",
+        "CHANGELOG.md", ".claude/skills/s/CHANGELOG.md",
+    ]
+    _add_files(env, {**{path: f"{LITERAL}\n" for path in excluded}, DOC_FILE: f"{LITERAL}\n"})
+    assert env.mark(record=_behavior(f"行為｜{LITERAL}")) == 1
+    error = capsys.readouterr().err
+    assert "另有 1 檔命中" in error
+    assert not any(path in error for path in excluded)
+
+
+@pytest.mark.parametrize("count, hidden", [(40, 0), (43, 3)], ids=["at-limit", "over-limit"])
+def test_output_is_capped_at_forty_files_and_says_how_many_remain(env, capsys, count, hidden):
+    _add_files(env, {f"many/f{i:02}.md": f"{LITERAL}\n" for i in range(count)})
+    assert env.mark(record=_behavior(f"行為｜{LITERAL}")) == 1
+    error = capsys.readouterr().err
+    assert f"另有 {count} 檔命中" in error
+    assert len(re.findall(r"many/f\d\d\.md", error)) == min(count, 40)
+    assert (f"另有 {hidden} 檔未列出" in error) is bool(hidden)
+    assert ("較長的字面" in error) is bool(hidden)
+
+
+def test_literal_with_no_hit_is_rejected(env, capsys):
+    _assert_rejected(env, capsys, "查無命中", record=_behavior("行為｜不存在的字面"))
+
+
+def test_hits_are_counted_at_base(env):
+    base = env.head()
+    _add_files(env, {DOC_FILE: "def alpha\n"})
+    assert env.mark(record=_behavior("行為｜def alpha"), base=base) == 0
+
+
+@pytest.mark.parametrize("failure", ["exit-128", "stderr", "os-error"])
+def test_behavior_query_failure_rejects(env, capsys, monkeypatch, failure):
+    real_git = prepared_record._git
+
+    def broken(repo_root, *args):
+        if "grep" not in args:
+            return real_git(repo_root, *args)
+        if failure == "os-error":
+            raise OSError("模擬無法執行")
+        code = 128 if failure == "exit-128" else 1
+        return subprocess.CompletedProcess(args, code, b"", b"fatal: simulated")
+
+    monkeypatch.setattr(prepared_record, "_git", broken)
+    _assert_rejected(env, capsys, "查詢失敗", record=_behavior("行為｜def alpha"))
+
+
+@pytest.mark.parametrize(
+    "behavior", ["行為｜def alpha", NO_BEHAVIOR], ids=["literal", "declared-none"]
+)
+def test_exemption_without_hits_only_hints(env, capsys, behavior):
+    record = _behavior(behavior, "行為豁免｜nowhere/x.md｜理由")
+    assert env.mark(record=record) == 0
+    error = capsys.readouterr().err
+    assert HINT in error and "nowhere/x.md" in error
+
+
+@pytest.mark.parametrize("lines, expected", [
+    (["行為｜"], "缺字面"),
+    (["行為｜無"], "缺理由"),
+    (["行為｜無｜<理由>"], "佔位字"),
+    (["行為｜<固定字面>"], "佔位字"),
+    ([NO_BEHAVIOR, "行為｜def alpha"], "不可同時"),
+    ([NO_BEHAVIOR, "行為豁免｜a.md"], "缺路徑或理由"),
+    ([NO_BEHAVIOR, "行為豁免｜a.md｜<理由>"], "佔位字"),
+    ([NO_BEHAVIOR, "行為豁免｜a.md｜x", "行為豁免｜a.md｜y"], "重複"),
+])
+def test_malformed_behavior_lines(env, capsys, lines, expected):
+    _assert_rejected(env, capsys, expected, record=_behavior(*lines))
+
+
+def test_help_lists_behavior_grammar(capsys):
+    parser = argparse.ArgumentParser()
+    track.register(parser.add_subparsers())
+    with pytest.raises(SystemExit):
+        parser.parse_args(["track", "mark-prepared", "--help"])
+    help_text = "".join(capsys.readouterr().out.split())
+    assert "行為｜固定字面" in help_text and "行為豁免｜" in help_text

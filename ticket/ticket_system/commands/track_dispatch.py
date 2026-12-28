@@ -33,6 +33,7 @@ if __name__ == "__main__":
 
 
 import argparse
+import importlib.util
 import json
 import re
 import sys
@@ -59,8 +60,9 @@ from ticket_system.lib.prepared_state import (
     PreparedState,
     evaluate_prepared_state,
 )
-from ticket_system.lib.file_conflict import write_files
+from ticket_system.lib.file_conflict import has_no_write_entry, write_files
 from ticket_system.lib.dispatch_skeleton import (
+    DEFAULT_TASK_SUMMARY,
     GATE_DECLARATION_PATH,
     GateDeclarationError,
     entry_commands_for_files,
@@ -76,7 +78,6 @@ from ticket_system.lib.dispatch_skeleton import (
     STAGING_PHRASE_PM,
     build_skeleton,
     requires_red_run,
-    non_exempt_paths,
 )
 from ticket_system.lib.file_lock import file_lock
 from ticket_system.lib.section_locator import find_section
@@ -141,7 +142,7 @@ def _build_skeleton(args: argparse.Namespace, test_entries=(), gate_checks=()) -
     薄轉接層：將 argparse.Namespace 攤平為關鍵字參數後轉呼叫
     `dispatch_skeleton.build_skeleton`（純函式，不觸碰檔案系統/filelock）。
     """
-    task_summary = args.task_summary or "{一句話動作描述，≤ 40 字}"
+    task_summary = args.task_summary or DEFAULT_TASK_SUMMARY
     agent_name = args.as_agent or "{agent_name}"
     commit_policy = getattr(args, "commit_policy", "agent") or "agent"
 
@@ -161,6 +162,8 @@ def _build_skeleton(args: argparse.Namespace, test_entries=(), gate_checks=()) -
         ticket_type=getattr(args, "_ticket_type", "") or "",
         closing=getattr(args, "closing", None) or "complete",
         has_context_bundle=getattr(args, "_has_context_bundle", True),
+        has_note=bool(args.note),
+        read_only=getattr(args, "_read_only", False),
     )
 
 
@@ -463,6 +466,33 @@ def _is_hook_imp_ticket(ticket: dict) -> bool:
     return ticket.get("type") == "IMP" and _touches_hook_protection_scope(ticket)
 
 
+def _load_exempt_checker():
+    """依檔案路徑載入 branch-verify-hook 的豁免判定（主 checkout 寫入守衛同一函式）。"""
+    hook_path = Path(__file__).resolve().parents[4] / "hooks" / "branch-verify-hook.py"
+    spec = importlib.util.spec_from_file_location("_branch_verify_hook", hook_path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.is_exempt_path_on_protected_branch
+
+
+def _paths_needing_isolation(paths) -> list:
+    """回傳 paths 中主 checkout 寫入守衛會擋下者；判定不可用時視為全部需要隔離。"""
+    if not paths:
+        return []
+    try:
+        is_exempt = _load_exempt_checker()
+        host_root = str(get_project_root())
+        return [p for p in paths if not is_exempt(p, host_root=host_root)]
+    except Exception as exc:  # noqa: BLE001 — 只影響警告，寧可多警告
+        sys.stderr.write(f"[WARNING] 隔離判定無法載入，視為全部需要隔離：{exc}\n")
+        return list(paths)
+
+
+def _is_read_only_ticket(ticket: dict) -> bool:
+    """where.files 非空且沒有任何寫入條目。"""
+    return has_no_write_entry(ticket)
+
+
 def _warn_missing_isolation(ticket: dict, args: argparse.Namespace) -> None:
     """未帶 --isolation 且 where.files 含非豁免路徑時，stderr 印 WARNING（不阻擋）。
 
@@ -470,9 +500,7 @@ def _warn_missing_isolation(ticket: dict, args: argparse.Namespace) -> None:
     """
     if getattr(args, "isolation", None) or args.kind != "normal":
         return
-    from ticket_system.lib.file_conflict import write_files
-
-    risky = non_exempt_paths(write_files(ticket))
+    risky = _paths_needing_isolation(write_files(ticket))
     if not risky:
         return
     sys.stderr.write(
@@ -604,7 +632,7 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
                 precheck_note = f"{note}｜{precheck_note}"
 
             updated_body = _append_dispatch_note(body, precheck_note)
-            if needs_commit_section:
+            if needs_commit_section and not _is_read_only_ticket(ticket):
                 updated_body = _ensure_managed_section(
                     updated_body, COMMIT_SECTION_HEADING, STAGING_PHRASE_AGENT)
             if _is_hook_imp_ticket(ticket):
@@ -615,16 +643,18 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
                 ticket["_body"] = updated_body
                 save_path = resolve_ticket_path(ticket, version, args.ticket_id)
                 save_ticket(ticket, save_path)
-                commit_failed = git_utils.commit_ticket_md_reporting(
-                    "dispatch", str(save_path), args.ticket_id, "dispatch-log",
-                    operation="dispatch",
-                )
-                log_committed = not commit_failed
+                if not getattr(args, "no_commit", False):
+                    commit_failed = git_utils.commit_ticket_md_reporting(
+                        "dispatch", str(save_path), args.ticket_id, "dispatch-log",
+                        operation="dispatch",
+                    )
+                    log_committed = not commit_failed
 
             _relay_precheck_items(args.ticket_id, readiness_items, validate_items)
 
     _warn_missing_isolation(ticket, args)
     args._ticket_type = ticket.get("type")
+    args._read_only = _is_read_only_ticket(ticket)
     # 與 dispatch-validate 的 validate.context-bundle-present 同一個檢查函式，
     # 只取回傳的第一個元素；不呼叫整份 collect_validate_items（dry-run 不跑前置檢查）
     args._has_context_bundle = check_section_present(ticket.get("_body", "") or "")[0]
@@ -728,4 +758,11 @@ def register_dispatch_command(subparsers: "argparse._SubParsersAction") -> None:
         action="store_true",
         default=False,
         help="只輸出骨架，不寫入票面（不落 --note、不冪等寫入 Commit 規範子節）；預設行為不變",
+    )
+    p_dispatch.add_argument(
+        "--no-commit",
+        dest="no_commit",
+        action="store_true",
+        default=False,
+        help="照常寫入票面但不提交（派發改寫 hook 使用；內容隨代理人 claim 一併提交）",
     )

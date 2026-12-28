@@ -54,6 +54,7 @@ from ticket_system.lib.command_lifecycle_messages import (
 from ticket_system.lib.ticket_loader import get_ticket_path
 from ticket_system.lib.who_history import record_who_change
 from ticket_system.lib.scope_sync_hint import print_scope_sync_hint, read_scope_value
+from ticket_system.lib.section_locator import find_section
 from ticket_system.lib.ticket_ops import (
     load_and_validate_ticket,
     resolve_ticket_path,
@@ -445,6 +446,30 @@ def execute_get_field(
     return 0
 
 
+def _sync_task_summary(ticket: Dict[str, Any], old_what: Any, new_what: str) -> Optional[bool]:
+    """set-what 後把內文 Task Summary 同步為新 what。
+
+    Returns:
+        True 已換成新值；False 內文與舊 what 不同（人工改寫過），未覆寫；
+        None 沒有該章節或內文已是新值。
+    """
+    body = ticket.get("_body", "")
+    section = find_section(body, "Task Summary")
+    if not section.found:
+        return None
+
+    current = section.content.strip()
+    new_text = new_what.strip()
+    if current == new_text:
+        return None
+    if not current or current != str(old_what or "").strip():
+        return False
+
+    content = section.content.replace(current, new_text, 1)
+    ticket["_body"] = body[:section.content_start] + content + body[section.end:]
+    return True
+
+
 def execute_set_field(
     args: argparse.Namespace,
     version: str,
@@ -536,6 +561,12 @@ def execute_set_field(
             _apply_hook_template_to_ticket(ticket, synced_files)
         )
 
+        summary_synced = (
+            _sync_task_summary(ticket, prior_scope, new_value)
+            if actual_field_name == "what"
+            else None
+        )
+
         # 儲存
         _record_strategy_drop(ticket, confirmed_drop)
         ticket_path = resolve_ticket_path(ticket, version, args.ticket_id)
@@ -552,6 +583,14 @@ def execute_set_field(
         )
 
     print(format_info(InfoMessages.FIELD_UPDATED, ticket_id=args.ticket_id, field_name=actual_field_name))
+    if summary_synced:
+        print("   內文 Task Summary 已同步")
+    elif summary_synced is False:
+        print(
+            f"[WARNING] {args.ticket_id} 的內文 Task Summary 與改寫前的 what 不同，未覆寫。"
+            f"要改成新的 what 時執行：ticket track append-log {args.ticket_id} "
+            '--section "Task Summary" --replace --force "<內容>"'
+        )
     if synced_files is None:
         print(f"   新值: {new_value}")
         if actual_field_name == "where":

@@ -528,6 +528,7 @@ def commit_ticket_md_reporting(
         ))
         leave_marker()
         return True
+    pending_commit.settle_after_commit(ticket_id, [ticket_path, *extra_paths])
     return False
 
 

@@ -37,6 +37,7 @@
 | `search` | 搜尋 Tickets（依 UC/Spec/Prop 引用或檔案路徑） | --help |
 | `chain` | 顯示完整任務鏈 | 〈READ 操作〉 |
 | `deps` | 顯示衍生關係（`spawned_tickets` + `source_ticket`） | 〈track deps / depth 子命令〉 |
+| `brief` | 只印接手需要的票面內容；全文用 `full` | 〈READ 操作〉 |
 | `full` | 顯示 Ticket 完整內容 | 〈READ 操作〉 |
 | `show` | `full` 的 alias（對齊 git/docker/kubectl 慣例） | 〈READ 操作〉 |
 | `log` | 顯示執行日誌 | 〈READ 操作〉 |
@@ -91,7 +92,7 @@
 | `hook-liveness` | 從 hook 檔路徑解析後查 `_liveness` 觸發記錄 | 〈track hook-liveness 子命令〉 |
 | `dispatch-validate` | 檢查 Context Bundle 自動填料合理性 | 〈track dispatch-validate 子命令〉 |
 | `dispatch-readiness` | 派發前認知負擔閾值與綜合就緒度檢查 | 〈track dispatch-readiness 子命令〉 |
-| `mark-prepared` | 驗證核對紀錄並標記實作票備妥，或清除標記 | `track-command-dispatch.md`〈track mark-prepared 子命令〉 |
+| `mark-prepared` | 驗證核對紀錄（含必填的行為關鍵字行）並標記實作票備妥，或清除標記 | `track-command-dispatch.md`〈track mark-prepared 子命令〉 |
 | `prepared-status` | 列出 pending 實作票的備妥狀態（唯讀） | `track-command-dispatch.md`〈track prepared-status 子命令〉 |
 | `depth` | 查詢嵌套深度與 `can_descend` 判定 | 〈track deps / depth 子命令〉 |
 | `sessions` | 列出同專案 pm-registry session 清單 | 〈track sessions 子命令〉 |
@@ -153,11 +154,11 @@
 | 沒有對應的 worktree | 無輸出 |
 | 票面提交失敗（結束碼 75）或 `--no-stage`（僅 `complete` 有此旗標） | 不清除，印「此票仍有 worktree：<路徑>，未自動清理」 |
 | `close` | 只印上述路徑訊息，不清除 |
-| 票已 completed 而重跑 `complete` | 只清該票的派發紀錄（有清掉才印 `[dispatch-cleanup]`），不清 worktree |
+| 票已 completed 而重跑 `complete` | 只處理該票的派發紀錄（移出或保留時印 `[dispatch-cleanup]`），不清 worktree |
 
-派發紀錄在清理判定之後才清除。代理人回合未結束而略過的 worktree 之後不會自動重試，以 `worktree cleanup --merged` 處理。
+派發紀錄在清理判定之後處理，`complete`、`batch-complete`、`close` 相同：代理人回合已結束的條目當下移出；回合未結束的保留，守衛與清理仍看得到這個代理人，回合結束時自動移出。因此略過的 worktree 之後不會自動重試，等代理人回合結束後以 `worktree cleanup --merged` 處理。
 
-`.gitignore` 排除的檔案（例如 `.env`、`scratch/`）不擋清理，會連同目錄一起刪除且不列出，刪除後無法還原。要留的檔案在結案前移到 worktree 以外；整個 worktree 都要留時，結案前執行 `git worktree lock <路徑>`。
+`.gitignore` 排除的檔案分三種處理：`.env`、憑證、`settings.local.json`、`.claude/plans` 這類無法還原、且主 checkout 沒有相同內容的，會擋下清理並列出檔名，移走後以 `worktree cleanup <票號>` 清除，或加 `--discard-ignored` 一併刪除；`scratch/` 照刪並列出；其他被忽略檔直接刪除、不列出。要留的檔案在結案前移到 worktree 以外；整個 worktree 都要留時，結案前執行 `git worktree lock <路徑>`。
 
 ### claim 推薦用法（subagent 派發時的身份申報）
 

@@ -53,7 +53,7 @@ import tempfile
 import time
 from collections import Counter
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Optional, Tuple, Union
+from typing import Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 _GIT_TIMEOUT = 10
 # 哨兵：呼叫端未指定 timeout 時，於呼叫當下讀取模組層 _GIT_TIMEOUT（而非定義當下綁定
@@ -540,6 +540,7 @@ def _is_superseded_pre_commit_stage(
 def _sync_shared_index_after_commit(
     paths: List[str], tree_sha: str, cwd: str, old_head: Optional[str] = None,
     pre_commit_entries: Optional[Dict[str, Optional[str]]] = None,
+    added_paths: Sequence[str] = (),
 ) -> List[str]:
     """提交成功（update-ref 已推進 HEAD）後，將本次 ``paths`` 同步至共用
     index，避免共用 index 對這些路徑停留在舊 HEAD 狀態（凍結累積），日後
@@ -554,7 +555,8 @@ def _sync_shared_index_after_commit(
     未出現在該路徑最近 ``_OWN_HISTORY_LOOKBACK`` 次提交歷史中，代表有人另外
     stage 了內容，不覆寫，改印 WARNING。例外：``pre_commit_entries``（提交前
     共用 index 快照，僅含整檔提交的路徑）顯示 entry 是本次提交所取代的提交前
-    暫存時視為己方（判準見 ``_is_superseded_pre_commit_stage``）。
+    暫存時視為己方（判準見 ``_is_superseded_pre_commit_stage``）。``added_paths``
+    是先前提交新增、同步失敗的路徑：index 缺項是同步未完成，視為己方。
 
     僅動共用 index 中本次 ``paths`` 涉及的項目，不做全量 read-tree（避免
     覆蓋共用 index 中其他未提交的 staged 內容），不刪任何鎖。
@@ -590,7 +592,7 @@ def _sync_shared_index_after_commit(
         # 每次同步都落在 known 之外，被永久當成他方 stage
         is_own = entry in known or _is_superseded_pre_commit_stage(
             path, entry, pre_commit_entries or {}, tree_entries, parent_entries
-        ) or (
+        ) or (entry is None and path in added_paths) or (
             entry is not None
             and entry != "conflict"
             and entry in _path_history_entries(path, cwd)
@@ -641,15 +643,19 @@ def _load_pending_commit():
     return pending_commit
 
 
-def _mark_index_sync_failed(failed: List[str], toplevel: str) -> None:
+def _mark_index_sync_failed(failed: List[str], toplevel: str, old_head: str) -> None:
     """為同步失敗的路徑留待補標記；寫入失敗由 ``pending_commit.write`` 回報。"""
     pending_commit = _load_pending_commit()
     if pending_commit is None:
         return
     stem = os.path.splitext(os.path.basename(failed[0]))[0]
+    # 讀不到提交前版本時不記新增清單，維持「缺項不寫回」的保守行為
+    before = _blob_entries(old_head, failed, toplevel)
+    added = [] if before is None else [p for p in failed if p not in before]
     pending_commit.write(
         stem, [os.path.join(toplevel, p) for p in failed], "",
         kind=pending_commit.KIND_INDEX_SYNC, repo=toplevel,
+        added_paths=[os.path.join(toplevel, p) for p in added],
     )
 
 
@@ -660,8 +666,11 @@ def _resync_marker(marker: dict, toplevel: str) -> bool:
         return True  # worktree 已移除，其 index 隨之消失
     if os.path.realpath(repo) != os.path.realpath(toplevel):
         return False
-    paths = [os.path.relpath(p, repo).replace(os.sep, "/") for p in marker["paths"]]
-    return not _sync_shared_index_after_commit(paths, "HEAD", repo)
+    paths, added = (
+        [os.path.relpath(p, repo).replace(os.sep, "/") for p in marker.get(key, [])]
+        for key in ("paths", "added_paths")
+    )
+    return not _sync_shared_index_after_commit(paths, "HEAD", repo, added_paths=added)
 
 
 def resync_pending_index(toplevel: str) -> List[str]:
@@ -682,7 +691,8 @@ def resync_pending_index(toplevel: str) -> List[str]:
         try:
             if not _resync_marker(marker, toplevel):
                 continue
-            pending_commit.delete(marker_path)
+            if not pending_commit.delete(marker_path, expected=marker):
+                continue  # 處理期間被寫入新內容或取不到鎖，下次再結清
             resolved.append(marker_path.name)
             _log_sync_failure(
                 f"待補標記已結清：{marker_path.name}（{marker['repo']}）", level="INFO"
@@ -1163,7 +1173,7 @@ def _commit_files_isolated_impl(
         # 先補做舊標記，再記本次失敗：順序相反會立刻重試剛失敗的路徑
         resync_pending_index(cwd)
         if sync_failed:
-            _mark_index_sync_failed(sync_failed, cwd)
+            _mark_index_sync_failed(sync_failed, cwd, old_head)
         # rc 維持成功：HEAD 已推進，回報失敗會讓呼叫端重試造成重複提交；
         # 以欄位明示過期 entry 路徑，WARNING 已附補救指令（restore --staged）
         return {

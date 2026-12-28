@@ -7,6 +7,7 @@ repo 與 worktree 以 tmp_path 建真實 git 物件；清理預設走真實的
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -23,6 +24,7 @@ T2 = "9.9.9-W1-002"
 SKILLS_ROOT = Path(__file__).resolve().parents[3]
 FAILED_PREFIX = "[complete] worktree 清理失敗（不影響結案）："
 LEFT_BEHIND = "未自動清理"
+KEPT = "保留 1 筆回合未結束的派發紀錄"
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -97,13 +99,38 @@ def _record(repo: Path, ticket_id: str, **shape) -> None:
     )
 
 
-def _dispatch_ids(repo: Path) -> list:
+def _entries(repo: Path) -> list:
     state = lifecycle._load_dispatch_tracker().get_state_file_path(repo)
     if not state.exists():
         return []
-    import json
+    return json.loads(state.read_text(encoding="utf-8"))["dispatches"]
 
-    return [e.get("ticket_id") for e in json.loads(state.read_text())["dispatches"]]
+
+def _dispatch_ids(repo: Path) -> list:
+    return [e.get("ticket_id") for e in _entries(repo)]
+
+
+def _assert_kept(repo: Path, ticket_id: str) -> None:
+    """回合中條目結案後仍在 dispatches，且帶結案標記。"""
+    own = [e for e in _entries(repo) if e.get("ticket_id") == ticket_id]
+    assert len(own) == 1
+    assert own[0]["ticket_concluded_at"]
+
+
+def _cleanup_merged() -> subprocess.CompletedProcess:
+    return subprocess.run(
+        ["uv", "run", "--quiet", "--project", str((SKILLS_ROOT / "worktree").resolve()),
+         "worktree", "cleanup", "--merged"],
+        capture_output=True, text=True, timeout=300,
+    )
+
+
+def _close(ticket_id: str = T1) -> int:
+    args = argparse.Namespace(
+        ticket_id=ticket_id, resolved_by=T2, reason="requirement_vanished",
+        reason_note="x", retrospective=False,
+    )
+    return lifecycle.execute_close(args, VERSION)
 
 
 def _complete(ticket_id: str = T1, **flags) -> int:
@@ -160,8 +187,10 @@ def test_unfinished_turn_dispatch_keeps_worktree(repo, shape, capsys):
         _record(repo, T1, work_checkout="", branch_name="worktree")
     assert _complete() == 0
     assert worktree.exists()
-    assert "略過：" in capsys.readouterr().out
-    assert T1 not in _dispatch_ids(repo)
+    out = capsys.readouterr().out
+    assert "略過：" in out
+    assert KEPT in out
+    _assert_kept(repo, T1)
 
 
 def test_unmerged_branch_keeps_worktree(repo, capsys):
@@ -222,6 +251,17 @@ def test_uv_invocation_keeps_caller_cwd_and_bounds_time(repo, monkeypatch):
     assert kwargs["timeout"] == 330
 
 
+def test_uv_project_is_resolved_path_not_symlinked_one(repo, tmp_path, monkeypatch):
+    """經連結路徑執行 uv 會建出直譯器指向暫存目錄的 .venv，目錄清掉後失效。"""
+    _add_worktree(repo, T1)
+    calls = _stub_uv(monkeypatch, _ok)
+    _complete()
+    cmd = calls[0][0]
+    project = cmd[cmd.index("--project") + 1]
+    assert project == str((SKILLS_ROOT / "worktree").resolve())
+    assert str(tmp_path) not in project
+
+
 def test_no_worktree_does_not_start_uv(repo, monkeypatch, capsys):
     calls = _stub_uv(monkeypatch, _ok)
     assert _complete() == 0
@@ -270,7 +310,7 @@ def test_completed_rerun_clears_dispatch_only(repo, monkeypatch, capsys, record)
             raise OSError("locked")
 
         monkeypatch.setattr(lifecycle, "_load_dispatch_tracker", lambda: SimpleNamespace(
-            clear_dispatch_by_ticket_id=boom,
+            conclude_ticket_dispatches=boom,
         ))
     calls = _stub_uv(monkeypatch, _ok)
     capsys.readouterr()
@@ -283,7 +323,8 @@ def test_completed_rerun_clears_dispatch_only(repo, monkeypatch, capsys, record)
     assert ("[dispatch-cleanup]" in captured.out) == (record == "present")
     assert ("dispatch-active 清除失敗" in captured.err) == (record == "clear_fails")
     if record == "present":
-        assert T1 not in _dispatch_ids(repo)
+        assert KEPT in captured.out
+        _assert_kept(repo, T1)
     if record == "absent":
         assert captured.err == ""
         assert len(captured.out.strip().splitlines()) == 1
@@ -302,7 +343,8 @@ def test_uncommitted_ticket_keeps_worktree(repo, monkeypatch, capsys, failure):
     assert worktree.exists()
     out = capsys.readouterr().out
     assert f"此票仍有 worktree：{worktree.resolve()}，{LEFT_BEHIND}" in out
-    assert T1 not in _dispatch_ids(repo)
+    assert KEPT in out
+    _assert_kept(repo, T1)
 
 
 def test_batch_complete_applies_to_each_ticket(repo, capsys):
@@ -312,8 +354,11 @@ def test_batch_complete_applies_to_each_ticket(repo, capsys):
     assert _batch(T1, T2) == 0
     assert not removable.exists()
     assert kept.exists()
-    assert "略過：" in capsys.readouterr().out
-    assert _dispatch_ids(repo) == []
+    out = capsys.readouterr().out
+    assert "略過：" in out
+    assert KEPT in out
+    assert _dispatch_ids(repo) == [T2]
+    _assert_kept(repo, T2)
 
 
 def test_batch_commit_failure_keeps_worktrees(repo, monkeypatch, capsys):
@@ -325,8 +370,10 @@ def test_batch_commit_failure_keeps_worktrees(repo, monkeypatch, capsys):
     )
     assert _batch(T1, T2) == 75
     assert first.exists() and second.exists()
-    assert capsys.readouterr().out.count(LEFT_BEHIND) == 2
-    assert _dispatch_ids(repo) == []
+    out = capsys.readouterr().out
+    assert out.count(LEFT_BEHIND) == 2
+    assert KEPT in out
+    _assert_kept(repo, T1)
 
 
 def test_worktree_list_is_decoded_as_utf8(repo, monkeypatch):
@@ -389,7 +436,7 @@ def test_unexpected_cleanup_error_still_clears_dispatch(repo, monkeypatch, capsy
     monkeypatch.setattr(lifecycle, "_cleanup_delivered_worktree", boom)
     assert (_complete() if mode == "single" else _batch(T1)) == 0
     assert _status(repo, T1) == "completed"
-    assert T1 not in _dispatch_ids(repo)
+    _assert_kept(repo, T1)
     reasons = [
         line for line in capsys.readouterr().err.splitlines()
         if line.startswith(FAILED_PREFIX)
@@ -406,3 +453,60 @@ def test_close_only_lists_worktree(repo, capsys):
     assert lifecycle.execute_close(args, VERSION) == 0
     assert worktree.exists() and _branch_exists(repo, T1)
     assert f"此票仍有 worktree：{worktree.resolve()}，{LEFT_BEHIND}" in capsys.readouterr().out
+
+
+def test_close_keeps_unfinished_turn_dispatch(repo, capsys):
+    _add_worktree(repo, T1)
+    _record(repo, T1, work_checkout=str(repo))
+    assert _close() == 0
+    assert KEPT in capsys.readouterr().out
+    _assert_kept(repo, T1)
+
+
+def test_cleanup_merged_waits_for_turn_end(repo):
+    worktree = _add_worktree(repo, T1)
+    _record(repo, T1, work_checkout=str(repo), agent_id="a1")
+    assert _complete() == 0
+
+    while_running = _cleanup_merged()
+    assert while_running.returncode == 0, while_running.stdout + while_running.stderr
+    assert "有派發指向此 worktree" in while_running.stdout
+    assert worktree.exists() and _branch_exists(repo, T1)
+
+    assert lifecycle._load_dispatch_tracker().mark_turn_ended_by_id(repo, "a1")
+    assert _dispatch_ids(repo) == []
+
+    after_turn = _cleanup_merged()
+    assert after_turn.returncode == 0, after_turn.stdout + after_turn.stderr
+    assert not worktree.exists() and not _branch_exists(repo, T1)
+
+
+def test_ended_turn_dispatch_is_removed_at_conclusion(repo, capsys):
+    """對照：回合已結束的條目於結案當下即移出。"""
+    _record(repo, T1, work_checkout=str(repo), agent_id="a1")
+    lifecycle._load_dispatch_tracker().mark_turn_ended_by_id(repo, "a1")
+    assert _complete() == 0
+    out = capsys.readouterr().out
+    assert "已清除 1 筆" in out
+    assert KEPT not in out
+    assert _dispatch_ids(repo) == []
+
+
+def test_state_write_failure_does_not_block_completion(repo, monkeypatch, capsys):
+    """失敗輸入：狀態檔寫不進去，結案仍成功，stderr 一行原因。"""
+    _record(repo, T1, work_checkout=str(repo))
+    tracker = lifecycle._load_dispatch_tracker()
+
+    def fail_write(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(tracker, "_write_state", fail_write)
+    monkeypatch.setattr(lifecycle, "_load_dispatch_tracker", lambda: tracker)
+    assert _complete() == 0
+    assert _status(repo, T1) == "completed"
+    reasons = [
+        line for line in capsys.readouterr().err.splitlines()
+        if "dispatch-active 清除失敗" in line
+    ]
+    assert len(reasons) == 1 and "disk full" in reasons[0]
+    assert _dispatch_ids(repo) == [T1]

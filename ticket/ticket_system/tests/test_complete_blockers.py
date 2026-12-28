@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -398,3 +399,72 @@ def test_unreadable_ticket_file_reports_collector_not_run(tmp_path, monkeypatch,
     ticket = {"_path": str(tmp_path / "missing.md")}
     assert _collect_gate_blockers(ticket, "T-1", "0.1.0") is None
     assert "無法執行結案阻擋檢查" in capsys.readouterr().err
+
+
+# 真實缺檔：只動 tmp_path 內的 .claude 副本，以副本的 CLI 結案
+_SOURCE_FILES = {
+    "hook_protection": "hooks/acceptance_checkers/hook_protection_acceptance_checker.py",
+    "unpaired_user_todos": "hooks/acceptance_checkers/coordination_todo_checker.py",
+    "ana_spawn": "hooks/acceptance_checkers/ana_spawn_consistency_checker.py",
+    "phase4_review": "hooks/acceptance_checkers/phase4_review_checker.py",
+    "experiment_artifact": "hooks/acceptance_checkers/experiment_artifact_checker.py",
+    "phase4_decision": "hooks/phase4-decision-enforcement-hook.py",
+}
+_UNRELATED_CHECKER = "hooks/acceptance_checkers/god_ticket_scale_checker.py"
+
+
+@pytest.fixture
+def claude_copy(tmp_path):
+    claude = tmp_path / "copy" / ".claude"
+    ignore = shutil.ignore_patterns(".venv", "__pycache__", "hook-logs")
+    for name in ("hooks", "lib", "skills/ticket", "skills/multi-session-orchestration"):
+        shutil.copytree(SKILL_ROOT.parents[1] / name, claude / name, ignore=ignore)
+    return claude
+
+
+def _assert_copy_blocks(repo: Path, claude: Path, other: str) -> str:
+    """以副本 CLI 結案 other 來源有缺項的票，應阻擋；回傳 stderr。"""
+    path = SOURCES[other](repo)
+    env = _env(repo)
+    env["PYTHONPATH"] = str(claude / "skills" / "ticket")
+    result = subprocess.run(
+        [*CLI, "complete", TID, *AS_SELF],
+        cwd=repo, env=env, capture_output=True, text=True,
+    )
+    output = result.stdout + result.stderr
+    assert result.returncode == 1, output
+    assert _status(path) == "in_progress"
+    assert f"[{other}]" in output
+    return result.stderr
+
+
+def _other_than(source: str) -> str:
+    return "phase4_decision" if source == "phase4_review" else "phase4_review"
+
+
+@pytest.mark.parametrize("source", list(_SOURCE_FILES))
+def test_missing_source_file_skips_only_that_source(repo, claude_copy, source):
+    (claude_copy / _SOURCE_FILES[source]).unlink()
+    stderr = _assert_copy_blocks(repo, claude_copy, _other_than(source))
+    assert f"{source} 檢查失敗，略過該項" in stderr
+
+
+@pytest.mark.parametrize("source", list(_SOURCE_FILES))
+def test_syntax_error_in_source_file_skips_only_that_source(repo, claude_copy, source):
+    (claude_copy / _SOURCE_FILES[source]).write_text("def (:\n", encoding="utf-8")
+    stderr = _assert_copy_blocks(repo, claude_copy, _other_than(source))
+    assert f"{source} 檢查失敗，略過該項" in stderr
+
+
+@pytest.mark.parametrize("other", list(SOURCES))
+def test_missing_unrelated_checker_keeps_every_source(repo, claude_copy, other):
+    (claude_copy / _UNRELATED_CHECKER).unlink()
+    stderr = _assert_copy_blocks(repo, claude_copy, other)
+    assert "無法執行結案阻擋檢查" not in stderr
+
+
+@pytest.mark.parametrize("other", list(SOURCES))
+def test_intact_copy_blocks_every_source(repo, claude_copy, other):
+    """對照：副本未刪檔時各來源照常阻擋，且沒有來源被略過。"""
+    stderr = _assert_copy_blocks(repo, claude_copy, other)
+    assert "略過該項" not in stderr

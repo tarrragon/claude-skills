@@ -16,9 +16,14 @@
     豁免｜<前置檢查項 id>｜<理由>
     移除｜<符號>            （可多行；要刪除或改名的符號）
     移除｜無                （沒有要刪除或改名的符號）
+    行為｜<固定字面>        （可多行；其後整段都是字面，可含空白、括號與分隔符）
+    行為｜無｜<理由>        （沒有會被別處引用的字面）
+    行為豁免｜<檔路徑或以 / 結尾的目錄>｜<理由>
 
 移除行的每個符號都在基準 commit 查引用檔，未列入 where.files（含 ::read）即未過；
 錨點仍照寫。移除行不是必填：缺行時只在票面策略提到刪除、移除、改名時提示。
+行為行必填，只在標記時檢查（解析不要求，先前寫入的紀錄狀態不受影響）：每個字面
+在基準 commit 查全部受版控的文字檔，命中而未列入 where.files 也沒有豁免即未過。
 豁免的 id 是否成立取決於當次的前置檢查結果，由標記命令判定，本模組只解析。
 """
 
@@ -28,7 +33,7 @@ import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ticket_system.lib.file_contention import is_aggregate_file
 from ticket_system.lib.file_conflict import is_directory_declaration, where_files, write_files
@@ -45,6 +50,22 @@ LINE_AGGREGATE = "聚合"
 LINE_EXEMPT = "豁免"
 LINE_REMOVED = "移除"
 NO_REMOVAL = "無"
+LINE_BEHAVIOR = "行為"
+LINE_BEHAVIOR_EXEMPT = "行為豁免"
+NO_BEHAVIOR = "無"
+# 說明文字中的範例字面；原樣貼回時拒絕（其他角括號字面是合法的查詢對象）
+_BEHAVIOR_TEMPLATE = "<固定字面>"
+MAX_LISTED_HITS = 40
+# 行為字面不查的路徑：歷史紀錄與備份照抄舊字面，不是使用端
+_BEHAVIOR_PATHSPECS = tuple(
+    f":(exclude,glob){pattern}"
+    for pattern in (
+        "docs/work-logs/**",
+        "docs/changelog.d/**",
+        ".claude/migration-backups/**",
+        "**/CHANGELOG.md",
+    )
+)
 
 # 票面策略出現任一字樣而紀錄沒有移除行時提示
 REMOVAL_WORDS = ("刪除", "移除", "改名")
@@ -85,6 +106,9 @@ class PreparedRecord:
     exemptions: Dict[str, str] = field(default_factory=dict)
     removed_symbols: List[str] = field(default_factory=list)
     no_removal: bool = False
+    behaviors: List[str] = field(default_factory=list)
+    no_behavior: bool = False
+    behavior_exemptions: Dict[str, str] = field(default_factory=dict)
     errors: List[str] = field(default_factory=list)
 
 
@@ -102,6 +126,8 @@ def parse_record(text: str) -> PreparedRecord:
             _parse_line(line, record)
     if record.no_removal and record.removed_symbols:
         record.errors.append(f"「{LINE_REMOVED}{FIELD_SEPARATOR}{NO_REMOVAL}」與符號行不可同時出現")
+    if record.no_behavior and record.behaviors:
+        record.errors.append(f"「{LINE_BEHAVIOR}{FIELD_SEPARATOR}{NO_BEHAVIOR}」與字面行不可同時出現")
     return record
 
 
@@ -122,6 +148,10 @@ def _parse_line(line: str, record: PreparedRecord) -> None:
         _parse_exemption(rest, line, record)
     elif kind == LINE_REMOVED:
         _parse_removal(rest, line, record)
+    elif kind == LINE_BEHAVIOR:
+        _parse_behavior(rest, line, record)
+    elif kind == LINE_BEHAVIOR_EXEMPT:
+        _parse_behavior_exemption(rest, line, record)
     else:
         record.errors.append(f"不認得的行：{line}")
 
@@ -165,6 +195,35 @@ def _parse_removal(symbol: str, line: str, record: PreparedRecord) -> None:
         record.no_removal = True
     elif symbol not in record.removed_symbols:
         record.removed_symbols.append(symbol)
+
+
+def _parse_behavior(rest: str, line: str, record: PreparedRecord) -> None:
+    head, _, reason = (part.strip() for part in rest.partition(FIELD_SEPARATOR))
+    if head == NO_BEHAVIOR:
+        if not reason:
+            record.errors.append(f"「{LINE_BEHAVIOR}{FIELD_SEPARATOR}{NO_BEHAVIOR}」行缺理由：{line}")
+        elif _PLACEHOLDER_REASON_RE.fullmatch(reason):
+            record.errors.append(f"行為行的理由仍是佔位字，請換成實際理由：{line}")
+        else:
+            record.no_behavior = True
+    elif not rest:
+        record.errors.append(f"行為行缺字面：{line}")
+    elif rest == _BEHAVIOR_TEMPLATE:
+        record.errors.append(f"行為行的字面仍是佔位字，請換成實際字面：{line}")
+    elif rest not in record.behaviors:
+        record.behaviors.append(rest)
+
+
+def _parse_behavior_exemption(rest: str, line: str, record: PreparedRecord) -> None:
+    path, _, reason = (part.strip() for part in rest.partition(FIELD_SEPARATOR))
+    if not path or not reason:
+        record.errors.append(f"行為豁免行缺路徑或理由：{line}")
+    elif _PLACEHOLDER_REASON_RE.fullmatch(reason):
+        record.errors.append(f"行為豁免行的理由仍是佔位字，請換成實際理由：{line}")
+    elif path in record.behavior_exemptions:
+        record.errors.append(f"行為豁免路徑 {path} 重複：{line}")
+    else:
+        record.behavior_exemptions[path] = reason
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +295,7 @@ def validate_record(
         *_new_path_problems(new_paths, missing, repo_root, head_ref),
         *_aggregate_problems(record, existing),
         *_removal_problems(record, ticket, repo_root, base_commit),
+        *_behavior_problems(record, ticket, repo_root, base_commit),
     ]
 
 
@@ -364,7 +424,7 @@ def _removal_problems(
     for symbol in record.removed_symbols:
         try:
             referencing = _referencing_files(repo_root, base_commit, symbol)
-        except (OSError, _ReferenceQueryFailed) as error:
+        except (OSError, ReferenceQueryFailed) as error:
             # 查詢失敗不得當成沒有引用
             problems.append(f"符號 {symbol} 的引用查詢失敗：{error}")
             continue
@@ -383,20 +443,114 @@ def _removal_problems(
     return problems
 
 
-class _ReferenceQueryFailed(Exception):
-    """git grep 以 0（有命中）、1（無命中）以外的結束碼結束。"""
+def _behavior_problems(
+    record: PreparedRecord, ticket: Dict[str, Any], repo_root: Path, base_commit: str
+) -> List[str]:
+    if not record.behaviors and not record.no_behavior:
+        return [
+            f"缺「{LINE_BEHAVIOR}」行。本票要改的旗標、訊息字面、清單項或規則名稱逐個寫"
+            f"「{LINE_BEHAVIOR}{FIELD_SEPARATOR}<固定字面>」；沒有會被別處引用的字面寫"
+            f"「{LINE_BEHAVIOR}{FIELD_SEPARATOR}{NO_BEHAVIOR}{FIELD_SEPARATOR}<理由>」；"
+            f"命中但不需納入的檔寫「{LINE_BEHAVIOR_EXEMPT}{FIELD_SEPARATOR}"
+            f"<檔路徑或以 / 結尾的目錄>{FIELD_SEPARATOR}<理由>」"
+        ]
+    listed = {path.strip() for path in where_files(ticket)}
+    problems = (
+        _literal_problem(literal, listed, record.behavior_exemptions, repo_root, base_commit)
+        for literal in record.behaviors
+    )
+    return [problem for problem in problems if problem]
+
+
+def _literal_problem(
+    literal: str,
+    listed: Set[str],
+    exemptions: Dict[str, str],
+    repo_root: Path,
+    base_commit: str,
+) -> Optional[str]:
+    try:
+        hits = find_literal_hits(repo_root, base_commit, literal)
+    except (OSError, ReferenceQueryFailed) as error:
+        return f"行為字面「{literal}」查詢失敗：{error}"
+    if not hits:
+        return (
+            f"行為字面「{literal}」在基準 commit 查無命中；拼字有誤時更正，本票新增的字面"
+            f"不寫行為行（只有新增字面時改寫「{LINE_BEHAVIOR}{FIELD_SEPARATOR}"
+            f"{NO_BEHAVIOR}{FIELD_SEPARATOR}<理由>」）"
+        )
+    unhandled = [
+        path for path in hits
+        if path not in listed and not any(_covers(target, path) for target in exemptions)
+    ]
+    return _unhandled_hits_message(literal, unhandled) if unhandled else None
+
+
+def _covers(target: str, path: str) -> bool:
+    """豁免目標是否涵蓋 path：同一檔，或以 / 結尾的目錄之下。"""
+    return path == target or (target.endswith("/") and path.startswith(target))
+
+
+def _unhandled_hits_message(literal: str, paths: List[str]) -> str:
+    lines = [
+        f"行為字面「{literal}」另有 {len(paths)} 檔命中而未列入 where.files，也沒有豁免"
+        f"（納入 where.files，只讀的加 ::read；或寫行為豁免行）："
+    ]
+    lines.extend(f"      {path}" for path in paths[:MAX_LISTED_HITS])
+    hidden = len(paths) - MAX_LISTED_HITS
+    if hidden > 0:
+        lines.append(f"      另有 {hidden} 檔未列出；改用較長的字面，或以目錄寫行為豁免")
+    return "\n".join(lines)
+
+
+def behavior_exemption_hints(
+    record: PreparedRecord, repo_root: Path, base_commit: str
+) -> List[str]:
+    """沒有涵蓋任何命中檔的行為豁免行；只提示。查詢失敗已由 validate_record 回報，此處不提示。"""
+    if not record.behavior_exemptions:
+        return []
+    try:
+        hits = [
+            path for literal in record.behaviors
+            for path in find_literal_hits(Path(repo_root), base_commit, literal)
+        ]
+    except (OSError, ReferenceQueryFailed):
+        return []
+    return [
+        f"行為豁免指向的 {target} 沒有任何行為字面命中，可移除該行"
+        for target in record.behavior_exemptions
+        if not any(_covers(target, path) for path in hits)
+    ]
+
+
+class ReferenceQueryFailed(Exception):
+    """git grep 以 0（有命中）、1（無命中）以外的結束碼結束，或結果不完整。"""
+
+
+def find_literal_hits(repo_root: Path, ref: str, literal: str) -> List[str]:
+    """ref 中含固定字串 literal 的受版控文字檔（文件與測試皆含），排除歷史紀錄類路徑。
+
+    查詢失敗時拋 ReferenceQueryFailed 或 OSError，不回傳空清單。
+    """
+    return _grep_files(repo_root, ref, literal, _BEHAVIOR_PATHSPECS)
 
 
 def _referencing_files(repo_root: Path, ref: str, symbol: str) -> List[str]:
     """ref 中以整詞字面引用 symbol 的程式與設定檔；字串內的名稱也算。"""
+    return _grep_files(repo_root, ref, symbol, _DOCUMENT_PATHSPECS, "-w")
+
+
+def _grep_files(
+    repo_root: Path, ref: str, literal: str, pathspecs: Tuple[str, ...], *flags: str
+) -> List[str]:
     result = _git(
-        repo_root, "grep", "-z", "-l", "-w", "-F", "-I", "--no-color",
-        "-e", symbol, ref, "--", *_DOCUMENT_PATHSPECS,
+        repo_root, "grep", "-z", "-l", *flags, "-F", "-I", "--no-color",
+        "-e", literal, ref, "--", *pathspecs,
     )
     stderr = result.stderr.decode("utf-8", errors="replace").strip()
     # 讀不到物件時結束碼仍是 0 或 1、只寫 stderr，結果不完整
     if result.returncode not in (0, 1) or stderr:
-        raise _ReferenceQueryFailed(f"git grep 結束碼 {result.returncode}：{stderr}")
+        raise ReferenceQueryFailed(f"git grep 結束碼 {result.returncode}：{stderr}")
     if result.returncode == 1:
         return []
     output = result.stdout.decode("utf-8", errors="replace")

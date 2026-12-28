@@ -390,10 +390,15 @@ def _tracker():
     return load_claude_lib("dispatch_tracker")
 
 
-def _record(repo: Path, description: str, ticket_id: str, **kwargs) -> None:
+def _record(
+    repo: Path, description: str, ticket_id: str, *, turn_ended: bool = False, **kwargs
+) -> None:
+    agent_id = f"id-{description}"
     _tracker().record_dispatch(
-        repo, description, ticket_id=ticket_id, agent_id=f"id-{description}", **kwargs
+        repo, description, ticket_id=ticket_id, agent_id=agent_id, **kwargs
     )
+    if turn_ended:
+        assert _tracker().mark_turn_ended_by_id(repo, agent_id)
 
 
 def _descriptions(repo: Path) -> set:
@@ -405,7 +410,8 @@ def test_conclude_unblocks_downstream_and_clears_dispatch(
     command, repo, monkeypatch, capsys
 ):
     _seed_downstream(repo, _DONE1)
-    _record(repo, "bound", _DONE1)
+    _record(repo, "bound", _DONE1, turn_ended=True)
+    _record(repo, "bound-in-turn", _DONE1)
     _record(repo, "unrelated", _PEND)
     _record(repo, "running-no-ticket", "")
     _record(repo, "other-session", _PEND, session_id="sess-other")
@@ -420,7 +426,8 @@ def test_conclude_unblocks_downstream_and_clears_dispatch(
     assert _status(_DOWN) == "pending"
     assert _status(_DOWN_HELD) == "blocked"
     assert _descriptions(repo) == {
-        "unrelated", "running-no-ticket", "other-session", "isolated",
+        "bound-in-turn", "unrelated", "running-no-ticket", "other-session",
+        "isolated",
     }
     assert _dirty(repo) == ""
     assert _commit_count(repo) == before + 1, "解鎖的票應併入同一筆提交"
@@ -448,7 +455,7 @@ def test_batch_complete_skips_side_effects_for_failed_ticket(
 ):
     """驗收未勾的票未結案：下游不解鎖、派發紀錄保留。"""
     _seed_downstream(repo, _TID)
-    _record(repo, "bound", _TID)
+    _record(repo, "bound", _TID, turn_ended=True)
 
     rc = _run(monkeypatch, "batch-complete", _TID)
 
@@ -459,7 +466,8 @@ def test_batch_complete_skips_side_effects_for_failed_ticket(
 
 def test_close_unblocks_downstream_and_clears_dispatch(repo, monkeypatch, capsys):
     _seed_downstream(repo, _OTHER)
-    _record(repo, "bound", _OTHER)
+    _record(repo, "bound", _OTHER, turn_ended=True)
+    _record(repo, "bound-in-turn", _OTHER)
     _record(repo, "unrelated", _PEND)
     _record(repo, "running-no-ticket", "")
     _record(repo, "other-session", _PEND, session_id="sess-other")
@@ -473,7 +481,8 @@ def test_close_unblocks_downstream_and_clears_dispatch(repo, monkeypatch, capsys
     assert _status(_DOWN) == "pending"
     assert _status(_DOWN_HELD) == "blocked"
     assert _descriptions(repo) == {
-        "unrelated", "running-no-ticket", "other-session", "isolated",
+        "bound-in-turn", "unrelated", "running-no-ticket", "other-session",
+        "isolated",
     }
     assert _dirty(repo) == ""
     assert _commit_count(repo) == before + 1

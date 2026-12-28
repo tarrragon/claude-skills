@@ -44,6 +44,7 @@ from ticket_system.lib.prepared_record import (
     LINE_EXEMPT,
     PreparedRecord,
     _git,
+    behavior_exemption_hints,
     compute_fingerprint,
     parse_record,
     removal_hint,
@@ -141,9 +142,10 @@ def _mark(ticket: Dict[str, Any], ticket_path: Path, args: argparse.Namespace) -
     if problems:
         sys.stderr.write(f"[{COMMAND}] 未標記，未過的驗證 {len(problems)} 項：\n")
         sys.stderr.writelines(f"  - {problem}\n" for problem in problems)
-    hint = removal_hint(record, ticket)
-    if hint:
-        sys.stderr.write(f"[{COMMAND}] 提示：{hint}\n")
+    hints = [removal_hint(record, ticket)]
+    if base:
+        hints.extend(behavior_exemption_hints(record, get_ticket_state_root(), base))
+    sys.stderr.writelines(f"[{COMMAND}] 提示：{hint}\n" for hint in hints if hint)
     if problems:
         return 1
     if args.dry_run:

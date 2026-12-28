@@ -80,7 +80,7 @@ def test_expanded_child_id_blocked_with_rewrite_hint(suffix, capsys):
 
     assert exc.value.code == module.EXIT_BLOCK
     out = json.loads(capsys.readouterr().out)
-    context = out["hookSpecificOutput"]["additionalContext"]
+    context = out["hookSpecificOutput"]["permissionDecisionReason"]
     assert out["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert "字面票號" in context
 

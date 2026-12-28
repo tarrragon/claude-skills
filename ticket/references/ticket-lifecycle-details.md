@@ -277,7 +277,7 @@ Step 4 之後、`/ticket track complete` 前，hook 依序判定「是否有驗�
 
 **阻止場景**：實際訊息內容依觸發的 checker 模組決定，無統一固定文字（如 children 未完成訊息見 `children_checker.py`、防護類必含項目見 `hook_protection_acceptance_checker.py`、ANA spawn 規劃不一致見 `ana_spawn_consistency_checker.py`）；觸發情境見上表。
 
-**驗收方式判準**（是否提醒派 acceptance-auditor，非阻擋）：`generate_hook_output()` 僅在下列條件全部成立時，於允許輸出附加 `AskUserQuestionReminders.COMPLETE_REMINDER` 提醒——priority 為 `P0`、type 不是 `DOC`／`ANA`、呼叫者非 subagent；其餘情況略過（記 log「自動簡化驗收」）。**呼叫者為 subagent 時，此提醒與其餘 AskUserQuestion 提醒一律略過**——subagent 無法自行派發 acceptance-auditor，驗收改由 PM 於 complete 後視情況補派。完整驗收流程見 `.claude/pm-rules/ticket-lifecycle.md`〈驗收流程〉。
+**驗收方式判準**：hook 與 CLI 不逐次提示派 acceptance-auditor；是否派發由 PM 依 `.claude/pm-rules/ticket-lifecycle.md`〈驗收流程〉判定。呼叫者為 subagent 時，給 PM 的場景提醒（#9、#17）略過。
 
 **Hook 註冊**（`.claude/settings.json`，實際 schema：`hooks.PreToolUse` 陣列，`matcher` 為工具名而非本 hook 專屬鍵，同一 matcher 下多個 hook 依序註冊）：
 
@@ -322,11 +322,10 @@ Step 4 之後、`/ticket track complete` 前，hook 依序判定「是否有驗�
 
 | 觸發條件 | 附加訊息 | 內容重點 |
 |---------|---------|---------|
-| priority 為 `P0` 且 type 不是 `DOC`／`ANA`，呼叫者非 subagent | `AskUserQuestionReminders.COMPLETE_REMINDER` | 提醒 PM 於 complete 前用 AskUserQuestion 選擇驗收方式（標準驗收／簡化驗收／先完成後補驗收），不阻擋 complete 本身 |
-| priority 非 `P0`，或 type 為 `DOC`／`ANA` | 無（略過） | 記 log「自動簡化驗收」，視為已豁免 |
-| 呼叫者為 subagent（任何 priority／type） | 無（略過） | subagent 無法自行使用 AskUserQuestion；驗收改由 PM 於 complete 後視情況補派，見 `.claude/pm-rules/ticket-lifecycle.md`〈驗收流程〉 |
-| 無其他訊息且流程走到最後 | `AskUserQuestionReminders.COMPLETE_NEXT_STEP_REMINDER` | complete 後的下一步（繼續下個 Ticket／Wave 收尾／版本發布檢查／清空 Session），下一張票依 `.claude/pm-rules/work-selection-priority.md` 選定，不問用戶；同樣僅提醒不阻擋，subagent 呼叫時略過 |
+| 本票執行期間新增或修改 error-pattern，呼叫者非 subagent | `AskUserQuestionReminders.ERROR_PATTERN_REMINDER` | 列出檔案，由執行者判定要不要建票 |
 | 同 Wave pending 達 2 張，呼叫者非 subagent | `AskUserQuestionReminders.HANDOFF_DIRECTION_REMINDER`（全部被擋時為 `HANDOFF_ALL_BLOCKED_REMINDER`） | 依選票判準列出可開始的前幾張、建議第一張並附 pending 總數；讀票或排序失敗時略過（fail-open） |
+
+complete 成功後，`post-ticket-lifecycle-hook.py` 另輸出一行續做指示（`POST_TICKET_COMPLETE_CHECKPOINT_REMINDER`）；subagent 略過。
 
 > 舊三段固定文字模板（暗示「驗收必須在 complete 之前完成」為前置關卡）與實作不符，已移除；`/ticket track complete` 本身是否阻擋見上方〈acceptance-gate-hook 技術細節〉檢查邏輯表（驗收記錄缺失僅警告，不阻擋）。
 

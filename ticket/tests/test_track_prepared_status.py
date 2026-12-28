@@ -12,7 +12,7 @@ import yaml
 
 from ticket_system.commands import track
 from ticket_system.lib.paths import reset_project_root_cache, reset_ticket_state_root_cache
-from ticket_system.lib.prepared_record import CHECK_ITEM_IDS
+from ticket_system.lib.prepared_record import CHECK_ITEM_IDS, compute_fingerprint
 from ticket_system.lib.prepared_state import OUTDATED_REASON_TEXT
 
 TICKETS_DIR = "docs/work-logs/v9/v9.9/v9.9.9/tickets"
@@ -59,6 +59,7 @@ def _mark(ticket_id, anchors):
     record = [
         *(f"{item}｜通過｜讀碼" for item in CHECK_ITEM_IDS),
         *(f"錨點｜{path}｜{literal}" for path, literal in anchors.items()),
+        "行為｜無｜測試用紀錄",
     ]
     assert _track("mark-prepared", ticket_id, "--as", "reviewer", "--at-commit", "HEAD",
                   "--record", "\n".join(record)) == 0
@@ -259,6 +260,27 @@ def test_invalid_state_shows_its_reason(status, shared_repo, prepared_commit):
         assert row[0] == "格式錯誤（invalid）" and "prepared_commit" in row[1]
         entry, = yaml.safe_load(status("--version", "9.7.0", "--format", "yaml").out)
         assert entry["code"] == "invalid" and "prepared_commit" in entry["reason"]
+    finally:
+        path.unlink()
+
+
+def test_record_without_behavior_line_keeps_its_state(status, shared_repo):
+    """行為行只在標記時必填；沒有這一行的既有紀錄，狀態不變。"""
+    marked = (shared_repo / TICKETS_DIR / f"{OK}.md").read_text(encoding="utf-8")
+    _, frontmatter, body = marked.split("---\n", 2)
+    ticket = yaml.safe_load(frontmatter)
+    record = "\n".join([*(f"{item}｜通過｜讀碼" for item in CHECK_ITEM_IDS), "錨點｜lib/a.py｜def alpha"])
+    new_record = f"{record}\n行為｜無｜測試用紀錄"
+    assert new_record in body
+    ticket["id"] = "9.7.0-W1-004"
+    ticket["prepared_fingerprint"] = compute_fingerprint(ticket, record)
+    path = shared_repo / "docs/work-logs/v9/v9.7/v9.7.0/tickets/9.7.0-W1-004.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    dumped = yaml.dump(ticket, allow_unicode=True, sort_keys=False)
+    path.write_text(f"---\n{dumped}---\n{body.replace(new_record, record)}", encoding="utf-8")
+    try:
+        assert "行為" not in path.read_text(encoding="utf-8")
+        assert _rows(status("--ids", "9.7.0-W1-004").out)["9.7.0-W1-004"][0] == "備妥（ok）"
     finally:
         path.unlink()
 

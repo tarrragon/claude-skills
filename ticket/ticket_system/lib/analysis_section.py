@@ -8,7 +8,7 @@ agent-dispatch-validation（派發時提示 PM）。hook 檔名含連字號不�
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
-from ticket_system.lib.dispatch_skeleton import RED_RUN_LINE, requires_red_run
+from ticket_system.lib.dispatch_skeleton import requires_red_run
 from ticket_system.lib.managed_subsections import (
     CLI_MANAGED_H3_HEADINGS,
     CREATE_GENERATED_H3_HEADINGS,
@@ -21,7 +21,11 @@ TICKET_TYPE_IMP = "IMP"
 SECTION_TEST_RESULTS = "Test Results"
 SECTION_PROBLEM_ANALYSIS = "Problem Analysis"
 
-GUIDANCE_T = "先實跑新增測試，把紅燈輸出寫入 Test Results。" + RED_RUN_LINE
+GUIDANCE_T = (
+    "先實跑新增測試，再修改產品碼；代理人跑出失敗且有結尾統計行時，失敗摘要由程式寫入 Test Results，不必自己貼。"
+    "沒有紅燈可寫的票（只補測試、純重構），改寫改前基準：命令、結束碼、通過數。"
+    "環境無法執行（如缺裝置、缺外部服務）時改標推論，寫明原因與所用命令。"
+)
 GUIDANCE_P = "先讀票面與相關程式碼，把問題根因與預計修改點寫入 Problem Analysis。"
 
 

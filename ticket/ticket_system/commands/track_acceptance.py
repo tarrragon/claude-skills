@@ -750,6 +750,37 @@ def _resolve_content_file(args: argparse.Namespace) -> bool:
     return True
 
 
+NOW_PLACEHOLDER = "@now@"
+
+# 反引號片段排在前面：先整段吃掉，片段內的佔位符就不會被第二個分支比中
+_CODE_SPAN_OR_NOW = re.compile(rf"`[^`\n]*`|{re.escape(NOW_PLACEHOLDER)}")
+
+
+def _substitute_now(content: str, timestamp: str) -> tuple[str, int, int]:
+    """把程式碼標記外的 @now@ 換成 timestamp。
+
+    Returns:
+        (新內容, 代入數, 保留數)；保留數是結果中仍存在的佔位符個數。
+    """
+    from ticket_system.lib.section_locator import fenced_line_flags
+
+    replaced = 0
+
+    def _swap(match: re.Match) -> str:
+        nonlocal replaced
+        if match.group(0) != NOW_PLACEHOLDER:
+            return match.group(0)
+        replaced += 1
+        return timestamp
+
+    lines = content.split("\n")
+    result = "\n".join(
+        line if fenced else _CODE_SPAN_OR_NOW.sub(_swap, line)
+        for line, fenced in zip(lines, fenced_line_flags(lines))
+    )
+    return result, replaced, result.count(NOW_PLACEHOLDER)
+
+
 def _execute_append_log_locked(args: argparse.Namespace, version: str) -> int:
     """append-log 主邏輯（已位於 file_lock 內）。"""
     import sys as _sys
@@ -804,8 +835,15 @@ def _execute_append_log_locked(args: argparse.Namespace, version: str) -> int:
     if not status_ok or not section_valid:
         return 2 if not status_ok else 1
 
-    # 取得內容
-    content = args.content
+    # 取得內容。佔位符須在 H2 降級與 --replace 的覆寫比對之前代入，
+    # 之後的每一步看到的都是實際寫入的文字；timestamp 同時供結尾確認訊息使用
+    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+    content, replaced_count, kept_count = _substitute_now(args.content, timestamp)
+    if replaced_count or kept_count:
+        print(
+            f"[append-log] 時刻佔位符 {NOW_PLACEHOLDER}：代入 {replaced_count} 處為 "
+            f"{timestamp}，保留 {kept_count} 處（在程式碼標記內）"
+        )
 
     # 偵測寫入 Schema 章節時內容含 ## H2 標題
     # (stderr warning) + 方案 B（自動降級 H2 → H3 源頭阻斷）
@@ -834,9 +872,6 @@ def _execute_append_log_locked(args: argparse.Namespace, version: str) -> int:
     if not body:
         print(format_error(ErrorMessages.BODY_CONTENT_NOT_FOUND, ticket_id=args.ticket_id))
         return 1
-
-    # 生成時間戳（供下方確認訊息使用）
-    timestamp = datetime.now().strftime("%Y-%m-%d %H:%M")
 
     new_entry = f"\n{content}"
     # --replace 移除人寫 H3 且已帶理由時的 (命令標籤, 理由, 被刪項目)

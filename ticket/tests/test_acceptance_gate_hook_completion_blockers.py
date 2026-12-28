@@ -21,6 +21,7 @@ from ticket_system.tests.test_complete_blockers import (  # noqa: F401 — repo 
     SKILL_ROOT,
     SOURCES,
     TID,
+    TID2,
     _body,
     _cli,
     _env,
@@ -267,8 +268,8 @@ def test_cli_enforces_blockers(tmp_path, monkeypatch, command, session, expected
 
 
 @pytest.mark.parametrize("command", [f"ticket track complete {TID}", CHAIN])
-def test_gate_exits_nonzero_when_collector_cannot_be_imported(repo, tmp_path, command):
-    """匯入失敗屬進程級失敗：gate 非 0 結束，不吞成結束碼 0 的放行。"""
+def test_gate_blocks_when_collector_cannot_be_imported(repo, tmp_path, command):
+    """匯入失敗時判定不出結果：結案命令以 2 擋下，不放行。"""
     claude = tmp_path / "broken" / ".claude"
     ignore = shutil.ignore_patterns("hook-logs", "__pycache__", "tests", ".venv")
     for name in ("hooks", "lib", "skills/ticket"):
@@ -291,18 +292,17 @@ def test_gate_exits_nonzero_when_collector_cannot_be_imported(repo, tmp_path, co
         input=json.dumps(payload), cwd=repo, env=env, capture_output=True, text=True,
     )
 
-    assert result.returncode == 1, result.stdout + result.stderr
+    assert result.returncode == 2, result.stdout + result.stderr
     assert "probe: unimportable" in result.stderr
 
 
 def test_handover_of_ready_chain_keeps_reminders(repo, monkeypatch):
-    """交接說明行走獨立欄位：齊備放行時 AskUserQuestion 提醒照舊附上。"""
-    monkeypatch.syspath_prepend(str(HOOKS_DIR.parent))
-    from lib.hook_messages import AskUserQuestionMessages
-
-    reminder = AskUserQuestionMessages.COMPLETE_NEXT_STEP_REMINDER
+    """交接說明行走獨立欄位：齊備放行時場景 #9 提醒照舊附上。"""
+    reminder = "場景 #9"
     _mark(repo)
     _ticket(repo)
+    for sibling in (TID2, "9.9.9-W1-003"):
+        _ticket(repo, sibling, status="pending")
 
     _, standalone = _run_hook(GATE, repo, f"ticket track complete {TID}")
     denied, chained = _run_hook(

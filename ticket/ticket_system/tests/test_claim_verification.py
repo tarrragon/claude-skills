@@ -657,21 +657,32 @@ class TestTimeoutWithoutProcessGroup:
     def test_timeout_is_reported_and_child_is_gone(self, tmp_path, monkeypatch):
         import signal
 
-        pid_file = tmp_path / "pid"
-        vc = _make_vc(
-            command=f"echo $$ > '{pid_file}'; exec /bin/sleep 10", timeout_sec=1
-        )
-        with monkeypatch.context() as patcher:
-            patcher.delattr(os, "killpg")
-            patcher.delattr(signal, "SIGKILL")
-            patcher.setenv("PATH", str(tmp_path))  # 找不到 taskkill
-            result = execute_verification(_make_ac(0), vc, str(tmp_path))
+        vc = _make_vc(command="exec /bin/sleep 60", timeout_sec=1)
+        started: list[subprocess.Popen] = []
 
-        assert result.status == "timeout"
-        pid = int(pid_file.read_text())
-        os.waitpid(pid, 0)  # 已被終止者立即回收；仍在執行則等滿 sleep
-        with pytest.raises(ProcessLookupError):
-            os.kill(pid, 0)
+        class RecordingPopen(subprocess.Popen):
+            # 測試持有參照，避免 Popen.__del__ 搶先回收子行程
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                started.append(self)
+
+        try:
+            with monkeypatch.context() as patcher:
+                patcher.delattr(os, "killpg")
+                patcher.delattr(signal, "SIGKILL")
+                patcher.setenv("PATH", str(tmp_path))  # 找不到 taskkill
+                patcher.setattr(subprocess, "Popen", RecordingPopen)
+                result = execute_verification(_make_ac(0), vc, str(tmp_path))
+
+            assert result.status == "timeout"
+            assert len(started) == 1
+            # 上限只防卡住（非效能斷言），須遠小於子行程的 sleep 60
+            assert started[0].wait(timeout=10) == -signal.SIGTERM
+        finally:
+            for proc in started:
+                if proc.returncode is None:
+                    proc.kill()
+                    proc.wait()
 
     @pytest.mark.parametrize(
         "loader",
