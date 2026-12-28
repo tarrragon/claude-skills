@@ -54,7 +54,7 @@
      - **殘留風險**：跨 worktree 的並行配號已由共用鎖與全 worktree 掃描序列化；剩餘
        空窗是 git 不可用（退回單 checkout 掃描與目錄鎖）、非 POSIX 無鎖降級，以及編號
        被手動指定或在別處產生。這些情況下撞號會由
-       SessionStart 的 `error-patterns-index-consistency-check-hook.py`（同一 ID 對應多個檔案）報出；
+       框架測試（`error-patterns-index-consistency-check-hook.py` 的檢查，下游可手動執行該檔）（同一 ID 對應多個檔案）報出；
        看到時，後合入的一方改用新編號。
      - **索引（INDEX.md）**：新列在 worktree 內 sync 即可。INDEX.md 設有 `merge=union`，
        兩線同期各新增列不會衝突（見 `.claude/error-patterns/README.md`〈新增錯誤模式流程〉）。
