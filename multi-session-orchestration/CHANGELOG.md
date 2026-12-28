@@ -2,6 +2,30 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.34.0（2026-12-28）— 本版變更：
+
+- **寫明多線的授權流向**：方案裁定只由主控問用戶；需逐次授權的對外動作由執行它的 session 直接取得核可，主控不轉達授權，用戶不必對同一件事回答兩次（tarrragon/claude#77、#173）。轉達用戶裁定時附適用範圍，並寫進每一張受影響的票。
+- **審查後又改動產品碼要再檢視**：`behavior-change-checkpoints.md` 新增 §11，寫明回報哪兩個提交、誰來看、何時免除；預篩、快取、提前返回要以同一組輸入比對加入前後的判定。`parallel-evaluation` 的核心流程指向該節。
+- **裁定本票補時的寫法**：新增 §12。補法寫成機制、附放行條件表、先寫成原型實跑，同類補到第二輪仍有新寫法時改換方向。
+- **主控狀態提示**：`line-board` 把上次提示之後才出現的過期項與暫停中的定期全套件附加在主控收到的下一則訊息，閒置滿 10 分鐘仍未送出時喚醒一次（兩次喚醒至少間隔 30 分鐘）；送出與不送的原因記在 `.claude/hook-logs/line-board/master-notice.log`。說明見 `multi-session-orchestration` 的 `references/line-continuity.md`〈主控狀態提示〉。
+- **工作線壓縮後提示重讀票面**：名稱在協調票現行佇列行上的 session 在 `compact`（含自動壓縮）後收到接續提示，列出本線佇列、要重讀的票與取協調票本線段落的 `grep` 命令。`/clear`、`startup`、`resume` 不提示；主控的提示不變。
+- **換 session 改為收線後另開新 session**：線沒有在途工作時，主控收線並給新名稱與命令，由用戶關閉舊 session 再另開，不再要求在原 session 執行 `/clear`。開線命令帶自動壓縮參數，線做到一半時自行壓縮續做；用戶手動 `/compact` 的線由主控送接續訊息。session 名稱不含空白，也不在舊名稱後加序數。
+- **凍結後預設多線**：版本凍結進入執行期後，主控預設開多條線；開線計畫表前先寫線數依據（可派未派的票數、依賴鏈數、互不同檔的組數與上限），只開一條線時寫理由，表格新增「預計停派」欄與用戶下次能動手的時段。工作線的開線命令改為 `claude -n <session 名稱> --autocompact 400k --settings '{"autoCompactEnabled":true}'`，使用者全域設定與主控的手動壓縮不變。新 session 啟動後主控即派工，不等用戶回報。
+- **看板的用戶待辦分欄顯示**：項與項之間空一行，事項含在哪裡、命令、時機、做完欄位時各欄另起一行並縮排。
+- **`line_status` 多三種用戶待辦過期項**：開線待辦缺開線命令或自動壓縮參數；線待 clear 或待 compact 且已停下而沒有用戶待辦；要用戶 compact 的待辦其實已完成。
+- **用戶待辦寫齊在哪裡、命令、時機、做完**：要用戶動手的待辦行固定五個部分，命令與待辦行同一行，有先後時在時機欄寫先做哪一項；compact、clear 也列成待辦。交給用戶決定的事項加寫觸發情境與風險、比較過的做法。
+- **各線還有待裁定事項時，主控不用會阻塞的提問等用戶**，改寫成待辦行。
+- **狀態列不再依賴 `python3`**：`settings.json` 的 `statusLine` 改經 `uv` 取得解譯器。Windows 的 `python3` 是 Microsoft Store 替身時，先前整條狀態列（含使用者自己的全域狀態列）都是空的。
+- **Windows 相容修正**：清理 `index.lock` 的 hook 在沒有 `os.getloadavg` 的平台不再遺失佐證紀錄（鎖檔先前就照常清理）；`orphan-test-procs.py` 在 Windows 直接說明不支援；命令逾時而且強制終止也失敗時，不再無限等待。
+- **新增平台相容測試**：框架產品碼新增直接使用 Windows 沒有的介面（例如 `os.killpg`、`os.O_NOFOLLOW`、`fcntl`）而沒有平台分支時，測試會失敗。
+- **守衛測試共用的輸入集**：`.claude/hooks/tests/guard_input_corpus.py` 由一個守衛一定會擋的基準命令產生同一動作的其他寫法，新守衛的測試直接套用；`test-assertion-design-details.md`〈規則 E2 的必測輸入〉新增丙，`multi-session-orchestration` 的 `references/behavior-change-checkpoints.md`〈最低輸入類別〉指向它。
+- **`ticket track append-log` 代入時刻佔位符**：內容中的 `@now@` 由 CLI 換成執行當下的時間（YYYY-MM-DD HH:MM），反引號與 code fence 內保留原樣。`line-continuity.md` 的段落標題範本與主控接續提示改用此佔位符，並新增〈時刻的寫法〉小節。
+- **主控接續提示查框架 issue 的新回報**：做過正式回饋檢查的專案在有 active 版本時，`/clear`、`/compact` 後的提示由 hook 直接查詢，有新回報才列出編號與類別（最多 5 項），查不成時寫「未查」與原因。`feedback.py --json` 每筆另含觀測署名 `observers`。
+- **版本空窗與 patch 期間找得到協調票**：協調票解析先找 active 版本，沒有時找 planned 版本；`line_status`、SessionStart 提示與狀態列都讀得到登記在 planned 版本的協調票，`line_status` 與提示並標明它登記在 planned 版本。
+- **工作線開工只讀一份摘要**：新增 `multi-session-orchestration/references/line-brief.md`，寫明接線、派發、審查、送閘、結案、收線各步的動作與命令，其他框架文件遇到指定情境才讀。派工訊息、〈分線時線的義務〉與 pm-role 路由表都改指這一份。
+- **等待工作線啟動的腳本**：新增 `scripts/wait_sessions.py <session 名稱>…`，主控以背景命令執行，指定名稱的 session 全部在本專案啟動後以 0 結束並喚醒主控；逾時（預設 8 小時）為 1 並列出缺少的名稱，取不到 checkout 清單或參數錯誤為 2。
+- **找不到協調票時不再問單一線或多線**：規劃期預設單一線，主控把接續段寫進當前處理的票；版本在 todolist 標記 `scope: frozen` 後，改為建協調票並列多線開線計畫表請用戶確認。主控接續提示、`line_status` 與 `line-continuity.md` 說法一致。
+
 **Version**: 1.33.0（2026-12-26）— 本版變更：
 
 - **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。

@@ -121,6 +121,42 @@ def test_cli_json_fields(tmp_path):
     assert {"kind", "ticket", "path", "source", "warnings", "candidates", "reason"} <= set(data)
 
 
+def gap_or_patch_todolist(patch: bool) -> str:
+    """下一個 minor 為 planned；patch=True 時另有一個 active 的 patch 版本。"""
+    entries = [("0.5.1", "active" if patch else "completed"), ("0.6.0", "planned")]
+    return "versions:\n" + "".join(
+        f'  - version: "{v}"\n    status: "{s}"\n    worklog: "docs/work-logs/v0/v{v[:3]}/v{v}/"\n'
+        for v, s in entries
+    )
+
+
+@pytest.mark.parametrize("patch", [False, True], ids=["gap", "patch"])
+def test_coordination_ticket_in_planned_version_found(tmp_path, patch):
+    make_repo(tmp_path, {"0.6.0-W1-099": COORD}, todolist=gap_or_patch_todolist(patch))
+    r = ct.resolve_coordination_ticket(tmp_path)
+    assert (r["kind"], r["ticket"], r["source"]) == ("ok", "0.6.0-W1-099", "auto")
+    assert r["version_status"] == "planned"
+
+
+def test_active_ticket_wins_over_planned(tmp_path):
+    make_repo(tmp_path, {"0.5.1-W1-001": COORD, "0.6.0-W1-099": COORD}, todolist=gap_or_patch_todolist(True))
+    r = ct.resolve_coordination_ticket(tmp_path)
+    assert (r["kind"], r["ticket"], r["version_status"]) == ("ok", "0.5.1-W1-001", "active")
+
+
+def test_two_planned_tickets_are_multiple(tmp_path):
+    make_repo(tmp_path, {"0.6.0-W1-099": COORD, "0.6.0-W1-101": COORD}, todolist=gap_or_patch_todolist(True))
+    r = ct.resolve_coordination_ticket(tmp_path)
+    assert (r["kind"], r["version_status"]) == ("multiple", "planned")
+    assert [c["ticket"] for c in r["candidates"]] == ["0.6.0-W1-099", "0.6.0-W1-101"]
+
+
+def test_no_ticket_in_active_nor_planned_is_none(tmp_path):
+    make_repo(tmp_path, {"0.6.0-W1-099": "status: in_progress\n"}, todolist=gap_or_patch_todolist(True))
+    r = ct.resolve_coordination_ticket(tmp_path)
+    assert (r["kind"], r["version_status"]) == ("none", None)
+
+
 # ---------------------------------------------------------------- U1 配對（對應 userTodos.ts parseUserTodos）
 LB_TESTS = SCRIPTS.parent.parent / "line-board" / "tests"
 CASES_JSON = LB_TESTS / "user-todo-cases.json"

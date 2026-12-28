@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""協調票解析：找出 active 版本中標記 `coordination: true` 且 `status: in_progress` 的票。
+"""協調票解析：找出標記 `coordination: true` 且 `status: in_progress` 的票。
+
+自動解析先找 active 版本，沒有時找 planned 版本（版本空窗或 patch 期間，協調票可登記在下一個 minor）。
 
 可 import（resolve_coordination_ticket），亦可 CLI：
     python3 coordination_ticket.py --json [--project-dir DIR] [--override 票號]
@@ -37,6 +39,8 @@ TODOLIST_RELATIVE_PATH = "docs/todolist.yaml"
 CONFIG_RELATIVE_PATH = ".claude/project-integration/multi-session.json"
 WORK_LOGS_DIR = "docs/work-logs"
 CLOSED_STATUSES = frozenset({"completed", "closed"})
+# 自動解析掃描版本的順序；前一個狀態找不到協調票才看下一個。
+VERSION_STATUS_ORDER = ("active", "planned")
 # 與 line-board hooks/shared.ts 的 TICKET_ID 同一規則。
 TICKET_ID = _load_ticket_id_pattern().PREFIX_WAVE_SPLIT_RE
 VERSION_LINE = re.compile(r'^  - version:\s*["\']?([^"\'\s#]+)')
@@ -118,8 +122,8 @@ def resolve_ticket_file(ticket_id: str, project_dir: Path) -> Optional[Path]:
     return next((c for c in candidates if c.exists()), candidates[0] if candidates else None)
 
 
-def active_version_worklogs(todolist_text: str) -> list:
-    """回傳 status=active 版本的 (版本, worklog 目錄) 清單。"""
+def version_worklogs(todolist_text: str, status: str) -> list:
+    """回傳指定 status 版本的 (版本, worklog 目錄) 清單。"""
     entries, current = [], None
     for line in todolist_text.split("\n"):
         version = VERSION_LINE.match(line)
@@ -129,13 +133,13 @@ def active_version_worklogs(todolist_text: str) -> list:
             continue
         if current is None:
             continue
-        status = STATUS_LINE.match(line)
-        if status and current["status"] is None:
-            current["status"] = status.group(1)
+        status_line = STATUS_LINE.match(line)
+        if status_line and current["status"] is None:
+            current["status"] = status_line.group(1)
         worklog = WORKLOG_LINE.match(line)
         if worklog and current["worklog"] is None:
             current["worklog"] = worklog.group(1)
-    return [(e["version"], e["worklog"]) for e in entries if e["status"] == "active"]
+    return [(e["version"], e["worklog"]) for e in entries if e["status"] == status]
 
 
 def read_frontmatter_fields(path: Path) -> dict:
@@ -159,7 +163,7 @@ def read_frontmatter_fields(path: Path) -> dict:
 
 
 def scan_candidates(project_dir: Path, worklogs: list) -> list:
-    """掃 active 版本票目錄，回傳 [{ticket, path}]（coordination 且 in_progress）。"""
+    """掃給定版本的票目錄，回傳 [{ticket, path}]（coordination 且 in_progress）。"""
     found = []
     for _version, worklog in worklogs:
         if not worklog:
@@ -188,7 +192,7 @@ def read_config_override(project_dir: Path) -> Optional[str]:
 
 def _result(kind: str, **extra) -> dict:
     base = {"kind": kind, "ticket": None, "path": None, "source": None,
-            "warnings": [], "candidates": [], "reason": None}
+            "warnings": [], "candidates": [], "reason": None, "version_status": None}
     base.update(extra)
     return base
 
@@ -216,7 +220,6 @@ def resolve_coordination_ticket(project_dir: Path, override: Optional[str] = Non
     todolist = project_dir / TODOLIST_RELATIVE_PATH
     try:
         todolist_text = todolist.read_text(encoding="utf-8")
-        worklogs = active_version_worklogs(todolist_text)
     except OSError as exc:
         _warn(f"todolist 不可用 {todolist}：{exc}")
         return _result("error", warnings=warnings, reason=f"todolist 不可用：{exc}")
@@ -224,13 +227,15 @@ def resolve_coordination_ticket(project_dir: Path, override: Optional[str] = Non
         reason = f"todolist 非空但解析出 0 個版本（縮排或欄位格式不符）：{todolist}"
         _warn(reason)
         return _result("error", warnings=warnings, reason=reason)
-    candidates = scan_candidates(project_dir, worklogs)
-    if not candidates:
-        return _result("none", warnings=warnings)
-    if len(candidates) > 1:
-        return _result("multiple", warnings=warnings, candidates=candidates)
-    only = candidates[0]
-    return _result("ok", ticket=only["ticket"], path=only["path"], source="auto", warnings=warnings)
+    for status in VERSION_STATUS_ORDER:
+        candidates = scan_candidates(project_dir, version_worklogs(todolist_text, status))
+        if len(candidates) > 1:
+            return _result("multiple", warnings=warnings, candidates=candidates, version_status=status)
+        if candidates:
+            only = candidates[0]
+            return _result("ok", ticket=only["ticket"], path=only["path"], source="auto",
+                           warnings=warnings, version_status=status)
+    return _result("none", warnings=warnings)
 
 
 def main(argv: Optional[list] = None) -> int:
