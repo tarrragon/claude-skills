@@ -2,6 +2,10 @@
 
 新到舊。版號規則與兩個住址（本檔與 `SKILL.md` frontmatter 的 `metadata.version`）見專案的 skill 同步規範。
 
+**Version**: 1.4.1（2026-12-28）— 本版變更：
+
+- **收入四支 skill 並縮短說明**：自發佈庫 `tarrragon/claude-skills` 收入 `chrome-extension-playwright-testing`（不經使用者瀏覽器驗證 Chrome 擴充功能）、`team-design-evaluation`（評估團隊或代理人編制）、`golden-path-validation`（派代理人在乾淨環境實際執行安裝指引）、`linux-install-debug`（Linux 安裝驗證與系統診斷）。`description` 都縮到 250 字元以內；`linux-install-debug` 另寫明會改動系統的命令由使用者執行。
+
 **Version**: 1.4.0 — SKILL.md 的「變成機械判斷」改成「變成腳本自動判斷」：中文的「機械」沒有「工具或腳本自動做」這個意思。流程沒有改。
 
 **Version**: 1.3.2 — 版本紀錄搬到同目錄的 `CHANGELOG.md`。skill 是 runtime 整份載入的檔案，而沒有任何規則要求任何人讀版本紀錄，留在 SKILL.md 等於每次叫用都付一次無效讀取。SKILL.md 末尾留一行指過去，版號的兩個住址改成「CHANGELOG.md 最上面那一條 + frontmatter 的 metadata.version」。skill 的指令內容一個字都沒改。

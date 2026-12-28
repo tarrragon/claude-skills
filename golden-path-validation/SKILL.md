@@ -1,9 +1,9 @@
 ---
 name: golden-path-validation
-description: "驗證一份 setup 指引 / runbook / onboarding / bootstrap 是否「陌生人每次照做都能完整重現」的方法：派無前置知識的冷讀代理人、在可拋棄乾淨環境實際照指引執行，抓文件 fact-check 放過、只有實機跑才現形的硬編假設 / 環境漂移 / verifier 自己的 bug。五階段：完整性稽核 → 自動化 verify → 冷讀代理人實機執行 → 乾淨環境 re-verify → 發現回收。觸發詞：驗證 setup 指引、runbook 驗證、onboarding 測試、bootstrap 測試、golden path / paved road 驗證、每次照做都能重現、冷讀測試、cold-read、陌生人照做、實機執行驗證、setup guide validation、原生非模擬、verifier 也要被驗。Trigger when validating that a follow-along setup/onboarding/bootstrap guide actually works for a newcomer, via cold-read agents executing it in disposable clean environments."
+description: "驗證 setup 指引、runbook、onboarding、bootstrap 是否每次照做都能重現：派沒有前置知識的代理人，在可拋棄的乾淨環境實際執行，找出讀文件看不出的硬編假設、環境漂移與檢查腳本自己的錯。觸發詞：驗證 setup 指引、runbook 驗證、onboarding 測試、bootstrap 測試、golden path、每次照做都能重現、冷讀測試、cold-read、陌生人照做、setup guide validation。"
 license: MIT
 metadata:
-  version: 1.4.0
+  version: 1.4.1
   category: engineering-methodology
 ---
 
@@ -77,7 +77,7 @@ metadata:
 
 ## 跟其他 skill 的關係
 
-- [`verification-driven-cli`](../verification-driven-cli/SKILL.md) 寫 CLI 工具教學文章、用 Docker fixture 逐工具驗證(偏「作者自己驗單一工具」);本 skill 偏「派陌生人端到端驗一整份 follow-along 指引」。兩者共享「執行勝過審讀」與「模擬環境不可信」的紀律。
+- `verification-driven-cli` 寫 CLI 工具教學文章、用 Docker fixture 逐工具驗證(偏「作者自己驗單一工具」);本 skill 偏「派陌生人端到端驗一整份 follow-along 指引」。兩者共享「執行勝過審讀」與「模擬環境不可信」的紀律。
 - [`multi-round-review`](../multi-round-review/SKILL.md) 用多輪 frame 切換審查「文字寫得好不好」;本 skill 驗「照著做跑不跑得起來」。前者不執行、後者一定執行。可以先 frame 審查文字、再冷讀實測執行。
 
 版本紀錄在同目錄的 `CHANGELOG.md`。
