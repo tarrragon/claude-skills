@@ -44,7 +44,7 @@ CATEGORY_UNMARKED = "未標記留言"
 UNKNOWN = "unknown"
 
 # 標記格式與 section_comment.py、create_issue.py 寫入端一致。
-OBSERVATION_MARKER_RE = re.compile(r"^<!-- observation: .+? by .+? -->")
+OBSERVATION_MARKER_RE = re.compile(r"^<!-- observation: .+ by (?P<session>.+?) -->")
 SECTION_MARKER_RE = re.compile(r"^<!-- section: .+? owner: .+? -->")
 FRAMEWORK_VERSION_RE = re.compile(r"<!-- framework-version: (?P<version>.+?) -->")
 ENV_INFO_RE = re.compile(r"<!-- env-info -->(?P<block>.*?)<!-- /env-info -->", re.S)
@@ -274,6 +274,7 @@ def classify_issue(issue: dict, comments: list, since: datetime) -> Optional[dic
         "framework_version": version or UNKNOWN,
         "labels": [label["name"] for label in issue.get("labels", [])],
         "unmarked_comments": len(unmarked),
+        "observers": [OBSERVATION_MARKER_RE.match(c["body"]).group("session") for c in observations],
     }
 
 

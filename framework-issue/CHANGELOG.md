@@ -2,6 +2,17 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.15.0（2026-12-28）— 本版變更：
+
+- **驗證請求留言的寫法**：`framework-issue` 新增〈向 consumer 發驗證請求〉。讀者是 consumer 端使用同一框架的 session，每步附可執行的命令與固定值預期，並逐項涵蓋本版同平台的修補。只含驗證步驟的留言不逐則給用戶確認；發版通知、更正與關閉 issue 仍先給用戶看。
+- **framework-issue 查重改為批次取留言**：`dedup`／`init` 的查重原本對每張命中的 issue 依序各呼叫一次留言 API，命中張數多時耗時過長；改以 GraphQL 每次最多 20 張批次取回。批次查詢失敗、缺資料或留言超過 100 則的 issue 退回逐張抓取，命中清單、排序與命中位置不變。
+- **四份條文不再指名把證據可決定的事交給用戶**：`work-selection-priority`〈決策權〉、`version-progression`〈凍結前核對〉、`framework-issue` 的規劃期輸入清單、`cc-release-impact-review` 的張力項，改為先依 `askuserquestion-rules`〈前置關卡〉判定。open issue 由規劃方依兩軸判準選入，結果列在規劃文件。
+- **框架問題依角色記錄**：主控方建票，使用框架的專案回報 framework issue、不在本地建票。路徑 A 不再要求 consumer 建驗證票，拉到含 fix-version 的版本後在同一則 issue 以 `observe` 回報實測結果。
+- **開發上游的宣告放寬**：框架檔不進版控的專案以 `--track-skill` 把 skill 改為專案追蹤，即視為宣告為該 skill 的開發上游。
+- **consumer 的框架寫入範圍**：`pm-quality-baseline` 規則 7 註明框架目的地由主控方寫入，consumer 只在本地新增 error-pattern，其餘寫進 framework issue。
+- **凍結分流表同步**：`version-progression` 的「框架問題」列改為 consumer 不建修改 `.claude/` 的本地票，本專案自己的檔照一般專案票建。
+- **主控接續提示查框架 issue 的新回報**：做過正式回饋檢查的專案在有 active 版本時，`/clear`、`/compact` 後的提示由 hook 直接查詢，有新回報才列出編號與類別（最多 5 項），查不成時寫「未查」與原因。`feedback.py --json` 每筆另含觀測署名 `observers`。
+
 **Version**: 2.14.3（2026-12-26）— 本版變更：
 
 - SessionStart 的 sync 排除檢查與 todo 待處理通報，讀取或掃描失敗時改以 stderr 與 additionalContext 說明「這次沒有完成檢查」，不再與「沒有問題」同樣沉默；結束碼維持 0。

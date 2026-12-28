@@ -5,6 +5,7 @@ monkeypatch 直接繞過，同 test_framework_issue.py 慣例）。
 """
 
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -23,6 +24,14 @@ def _completed(returncode=0, stdout="", stderr=""):
     return subprocess.CompletedProcess(
         args=["gh"], returncode=returncode, stdout=stdout, stderr=stderr
     )
+
+
+def _graphql_no_comments(args):
+    """批次取留言的替身回應：查詢中的每張 issue 皆無留言。"""
+    query = next(x for x in args if x.startswith("query="))
+    empty = {"comments": {"nodes": [], "pageInfo": {"hasNextPage": False}}}
+    repository = {f"i{n}": empty for n in re.findall(r"issue\(number:\s*(\d+)\)", query)}
+    return _completed(stdout=json.dumps({"data": {"repository": repository}}))
 
 
 @pytest.fixture(autouse=True)
@@ -557,6 +566,8 @@ def test_init_prints_dedup_report_before_creating_sections(tmp_path, capsys):
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             # 命中位置判定對候選 issue 讀取全部 comment（見 _has_comment_match）。
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         return _init_side_effect(post_urls, captured)(args, **kwargs)
 
     with mock.patch.object(section_comment.subprocess, "run", side_effect=_run):
@@ -1305,6 +1316,8 @@ def test_search_duplicates_unions_tokens_to_cover_cross_comment_terms():
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             # 命中位置判定對候選 issue 讀取全部 comment（見 _has_comment_match）。
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         raise AssertionError(f"未預期的 gh 呼叫：{args}")
 
     with mock.patch.object(section_comment.subprocess, "run", side_effect=_run):
@@ -1325,6 +1338,8 @@ def test_search_duplicates_skips_failed_token_without_aborting_others(capsys):
             return _completed(stdout=json.dumps([{"number": 1, "title": "t", "url": "u", "state": "open"}]))
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         raise AssertionError(f"未預期的 gh 呼叫：{args}")
 
     with mock.patch.object(section_comment.subprocess, "run", side_effect=_run):
@@ -1352,6 +1367,8 @@ def test_search_duplicates_counts_skipped_hyphen_prefixed_token_and_still_unions
             raise AssertionError(f"未預期的 token：{token}")
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         raise AssertionError(f"未預期的 gh 呼叫：{args}")
 
     with mock.patch.object(section_comment.subprocess, "run", side_effect=_run):
@@ -2523,6 +2540,8 @@ def _dedup_run_with_failing_token(failing_token):
             return _completed(stdout=json.dumps([]))
         if args[:2] == ["gh", "api"] and "--paginate" in args:
             return _completed(stdout=json.dumps([]))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return _graphql_no_comments(args)
         raise AssertionError(f"未預期的 gh 呼叫：{args}")
 
     return _run
@@ -2795,4 +2814,130 @@ def test_rebuild_pending_is_exclusive_with_scope_flags():
     for extra in (["--all"], ["--issue", "33"]):
         with pytest.raises(SystemExit):
             parser.parse_args(["todo", "--rebuild-pending", *extra])
+
+
+# --- dedup：批次取留言（留言 API 呼叫次數不隨命中張數線性增長） ---
+
+
+def _comments_for(number: int) -> list:
+    """假 issue 的留言：3 的倍數含 alpha、101 號的 alpha 在第 101 則。"""
+    bodies = [f"note {number}"]
+    if number % 3 == 0:
+        bodies.append("Alpha in comment")
+    if number == 101:
+        bodies = ["filler"] * 100 + ["alpha beyond first page"]
+    return [{"body": body} for body in bodies]
+
+
+def _graphql_issue(number: int) -> dict:
+    comments = _comments_for(number)
+    return {
+        "comments": {
+            "nodes": comments[:100],
+            "pageInfo": {"hasNextPage": len(comments) > 100},
+        }
+    }
+
+
+class _FakeGh:
+    """gh 替身：記錄留言 API 呼叫；`graphql_mode` 控制批次查詢的失敗形態。"""
+
+    def __init__(self, numbers: list, graphql_mode: str = "ok", rest_fails: bool = False):
+        self.numbers = numbers
+        self.graphql_mode = graphql_mode
+        self.rest_fails = rest_fails
+        self.graphql_calls: list = []
+        self.rest_calls: list = []
+
+    def __call__(self, args, *a, **kw):
+        if args[:3] == ["gh", "search", "issues"]:
+            hits = [
+                {"number": n, "title": f"t{n}", "body": "", "url": "u", "state": "open"}
+                for n in self.numbers
+            ]
+            return _completed(stdout=json.dumps(hits))
+        if args[:3] == ["gh", "api", "graphql"]:
+            return self._graphql(args)
+        number = int(args[2].split("/")[-2])
+        self.rest_calls.append(number)
+        if self.rest_fails:
+            return _completed(returncode=1, stderr="rest down")
+        return _completed(stdout=json.dumps(_comments_for(number)))
+
+    def _graphql(self, args):
+        query = next(x for x in args if x.startswith("query="))
+        numbers = [int(n) for n in re.findall(r"issue\(number:\s*(\d+)\)", query)]
+        self.graphql_calls.append(numbers)
+        if self.graphql_mode == "fail":
+            return _completed(returncode=1, stderr="graphql down")
+        if self.graphql_mode == "timeout":
+            raise subprocess.TimeoutExpired(args, 60)
+        if self.graphql_mode == "bad_json":
+            return _completed(stdout="<html>")
+        if self.graphql_mode == "bad_shape":
+            broken = {f"i{n}": {"comments": {"nodes": None}} for n in numbers}
+            return _completed(stdout=json.dumps({"data": {"repository": broken}}))
+        repository = {f"i{n}": _graphql_issue(n) for n in numbers}
+        if self.graphql_mode == "partial":
+            for n in numbers[::2]:
+                repository[f"i{n}"] = None
+            payload = {"data": {"repository": repository}, "errors": [{"message": "x"}]}
+            return _completed(returncode=1, stdout=json.dumps(payload))
+        return _completed(stdout=json.dumps({"data": {"repository": repository}}))
+
+
+def _run_search(fake: _FakeGh) -> list:
+    with mock.patch("subprocess.run", side_effect=fake):
+        results, skipped = section_comment.search_duplicates(["alpha note"])
+    assert skipped == 0
+    return [(i["number"], i["matched_tokens"], i["hit_fields"]) for i in results["alpha note"]]
+
+
+def _expected_hits(numbers: list) -> list:
+    """逐張抓取路徑的結果：以每張 issue 的全部留言比對。"""
+    def fields(n):
+        text = " ".join(c["body"] for c in _comments_for(n)).lower()
+        return ["comments"] if ("alpha" in text or "note" in text) else []
+
+    return [(n, ["alpha", "note"], fields(n)) for n in sorted(numbers)]
+
+
+def test_dedup_comment_api_calls_fewer_than_hit_count():
+    fake = _FakeGh(list(range(1, 39)))
+    assert _run_search(fake) == _expected_hits(fake.numbers)
+    assert len(fake.graphql_calls) + len(fake.rest_calls) < 38
+    assert [len(c) for c in fake.graphql_calls] == [20, 18]
+    assert fake.rest_calls == []
+
+
+@pytest.mark.parametrize("mode", ["fail", "timeout", "bad_json", "bad_shape", "partial"])
+def test_dedup_graphql_failure_falls_back_to_per_issue_fetch(mode, capsys):
+    fake = _FakeGh(list(range(1, 26)), graphql_mode=mode)
+    assert _run_search(fake) == _expected_hits(fake.numbers)
+    assert "WARNING" in capsys.readouterr().err
+    if mode == "partial":
+        missing = [n for chunk in fake.graphql_calls for n in chunk[::2]]
+    else:
+        missing = fake.numbers
+    assert sorted(fake.rest_calls) == sorted(missing)
+
+
+def test_dedup_graphql_timeout_stops_remaining_batches():
+    fake = _FakeGh(list(range(1, 39)), graphql_mode="timeout")
+    assert _run_search(fake) == _expected_hits(fake.numbers)
+    assert len(fake.graphql_calls) == 1
+    assert sorted(fake.rest_calls) == fake.numbers
+
+
+def test_dedup_issue_over_100_comments_fetched_in_full():
+    fake = _FakeGh([100, 101])
+    assert _run_search(fake) == _expected_hits([100, 101])
+    assert len(fake.graphql_calls) == 1
+    assert fake.rest_calls == [101]
+
+
+def test_dedup_all_comment_fetches_failing_warns_without_abort(capsys):
+    fake = _FakeGh([3, 4], graphql_mode="fail", rest_fails=True)
+    assert [(n, f) for n, _, f in _run_search(fake)] == [(3, []), (4, [])]
+    assert "WARNING" in capsys.readouterr().err
 

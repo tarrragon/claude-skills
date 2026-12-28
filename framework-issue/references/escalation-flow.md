@@ -21,7 +21,7 @@
 | 主控方 | 修改 `.claude/`，依版本規劃排入 patch 或 minor，發版時才執行 `sync-push` 並打 `v<版號>` tag | 本身即來源 |
 | consumer | 只回報：建 issue 或以 `observe` 附加既有 issue，回報時附上 `.claude/VERSION`。不修改 `.claude/` 通用資產 | `sync-pull` 拉取已發版的 tag |
 
-**例外：skill 開發上游**。skill 依下游專案的需求而長出來，開發地點可以在 consumer。consumer 的 `CLAUDE.md` 宣告本專案是某個 skill 的開發上游時，該 consumer 可以在本地修改這個 skill，完成後以 `skill-sync push` 送進發佈庫（`tarrragon/claude-skills`），不執行 `sync-push`。主控方發版前以 `skill-sync pull <name>` 從發佈庫收入，隨發版推送到框架 canonical。例外只涵蓋宣告的 skill；同一 consumer 對其他 `.claude/` 資產仍只回報。
+**例外：skill 開發上游**。skill 依下游專案的需求而長出來，開發地點可以在 consumer。下列任一成立，就視為宣告本專案是該 skill 的開發上游：consumer 的 `CLAUDE.md` 寫明；或框架檔不進版控的專案，已把該 skill 改為由專案追蹤（`sync-claude-pull.py --track-skill <名稱>`，見 README〈框架檔不進版控〉）。宣告後可以在本地修改這個 skill，完成後以 `skill-sync push` 送進發佈庫（`tarrragon/claude-skills`），不執行 `sync-push`。主控方發版前以 `skill-sync pull <name>` 從發佈庫收入，隨發版推送到框架 canonical。例外只涵蓋宣告的 skill；同一 consumer 對其他 `.claude/` 資產仍只回報。
 
 | 步驟 | 執行者 | 動作 |
 |------|-------|------|
@@ -54,12 +54,12 @@
 
 | 路徑 | 適用情境 | 動作 |
 |------|---------|------|
-| A：先記錄，不接手 | consumer 的所有框架問題；主控方則是當下 ticket 的主要目標不是修這個框架問題（順手發現），或依〈修復時點〉不在本版處理、也未被版本規劃選入 | 建立或附加 framework issue 記錄徵狀；為這個問題建的本地 ticket 以收束配方的 close 命令關閉（reason-note 寫「已遷至 tarrragon/claude#N」，issue 為唯一權威，版本規劃選入時從 issue 區段重新建票），並**當下**建一張驗證 ticket（pending，`why` 引用該 issue，`when` 寫「sync-pull 帶回含 fix-version 的版本後」），承擔者是執行 `sync-pull` 的 PM，在 runqueue 看到它即接手 |
+| A：先記錄，不接手 | consumer 的所有框架問題；主控方則是當下 ticket 的主要目標不是修這個框架問題（順手發現），或依〈修復時點〉不在本版處理、也未被版本規劃選入 | 建立或附加 framework issue 記錄徵狀，issue 為唯一權威。consumer 不為框架問題建本地票；已經建了的，以收束配方的 close 命令關閉（reason-note 寫「已遷至 tarrragon/claude#N」）。拉到含 fix-version 的版本後，在同一則 issue 以 `observe` 回報實測結果。主控方順手發現時照常建票，排入後續版本 |
 | B：當下接手 | 只在主控方：依〈修復時點〉本版處理的例外（P0／P1 阻擋、用戶要求），或版本規劃已選入的範圍 | 在主控方 repo 修復，隨該版發版推送到 canonical，發版後走下方關閉協定 |
 
 **Why**：框架問題的修復地點是 canonical repo；本地 ticket 若卡在框架缺陷上又不切割，專案層任務的驗收會綁死在框架修復進度上。
 
-**Consequence**：路徑 A 若省略 close 與驗證票、直接放著，違反品質基線規則 5（發現必須追蹤）與決策 trigger 綁定規則。issue ref 與「sync-pull 帶回修復」都不是合法 trigger，合法 trigger 只有 ticket，所以驗證票要在路徑 A 當下建立，不等修復發生。
+**Consequence**：路徑 A 的追蹤責任在主控方，issue 就是它的載體，所以 consumer 不需要本地票承擔。省略的是回報本身時，才違反品質基線規則 5（發現必須追蹤）。修好的版本由主控方在 issue 留言標明；consumer 執行 `framework-update-adaptation` 逐項分類時會讀到該版更新紀錄裡的 issue 編號，在那時回報結果。
 
 **Action**：路徑 A 的 close 命令與 reason-note 禁詞見 `references/ticket-intake.md` 的〈步驟五：ticket 處置〉；路徑名不可抄進 reason-note。路徑 B 修復完成後立即執行關閉協定。
 
@@ -77,9 +77,9 @@
 
 **拖慢專案標記**：任何專案因框架問題需要繞路、重做或停工時，在該 issue 以 `observe` 附一則，首行寫「拖慢專案」與受影響的工作。只是讀到、或順手發現，不算拖慢。
 
-**規劃期的輸入清單**：主控方每個版本進入規劃期時，整理 open issue 清單（各 issue 的拖慢標記數、觀測數、最近一次觀測時間、patch 分診），交用戶挑選。同一 issue 的拖慢標記達 2 則，就是之後第一個版本規劃期的必審項：選入該版，或在規劃文件寫明不選的理由。
+**規劃期的輸入清單**：主控方每個版本進入規劃期時，整理 open issue 清單（各 issue 的拖慢標記數、觀測數、最近一次觀測時間、patch 分診），由規劃方依 `.claude/pm-rules/work-selection-priority.md` 選入，結果與理由列在規劃文件。同一 issue 的拖慢標記達 2 則，就是之後第一個版本規劃期的必審項：選入該版，或在規劃文件寫明不選的理由。
 
-patch 分診欄填發版後回饋檢查的分類（`.claude/pm-rules/version-progression.md`〈版本生命週期〉「發版後回饋檢查」）。上一版發版之後才出現或有新觀測的 issue 才有此欄；其餘留空。分類為「仍重現，且承諾未達成」的 issue 排進最新 minor 的 patch，不是本次 minor 的候選，不交用戶挑選。
+patch 分診欄填發版後回饋檢查的分類（`.claude/pm-rules/version-progression.md`〈版本生命週期〉「發版後回饋檢查」）。上一版發版之後才出現或有新觀測的 issue 才有此欄；其餘留空。分類為「仍重現，且承諾未達成」的 issue 排進最新 minor 的 patch，不是本次 minor 的候選。
 
 **Why**：主控方原本有兩套修復時點判準：清理線（拖慢標記、版本收尾摘要觸發）與版本分診，觸發條件不同，PM 無從判斷該照哪一套。清理線原是 consumer 修框架時的節流機制，3.0.0 起 consumer 不修框架；主控方的框架就是產品，「專案工作是主目標、框架修補是手段」的前提不成立，節流改由〈兩期〉的執行期發現排後續版本、〈收斂〉的維護工作比例與候選池兩輪放棄承擔。拖慢標記是主控方唯一來自使用端的事件型訊號，清理線移除後改由規劃期讀取。來源：用戶裁定（2026-11-09）。
 

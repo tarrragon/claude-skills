@@ -179,6 +179,13 @@ GENERIC_OWNER_FORMAT_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*-[0-9a-f]{8}$")
 DEFAULT_COMMENT_THRESHOLD = 30
 DEFAULT_STALE_DAYS = 7
 
+# 查重批次取留言時，單次 GraphQL 查詢涵蓋的 issue 張數上限。
+COMMENT_BATCH_SIZE = 20
+
+# 單次 GraphQL 批次查詢的逾時秒數；遠低於呼叫端整段查重的時間預算，
+# 逾時後仍有時間走逐張抓取。
+COMMENT_BATCH_TIMEOUT_SECONDS = 20
+
 # gh api comment 物件的標準欄位，供 cmd_update 從既有 comment 回推 issue
 # number（cmd_update 只收 comment_id，不像 cmd_init 直接持有 issue_ref）。
 _ISSUE_URL_NUMBER_RE = re.compile(r"/issues/(?P<num>\d+)$")
@@ -900,6 +907,83 @@ def search_issues_by_keyword(keyword: str) -> list:
     return json.loads(result.stdout or "[]")
 
 
+def fetch_comments_batch(issue_numbers: list) -> Dict[int, list]:
+    """以 GraphQL 批次取多張 issue 的留言（mock 攔截點），回傳
+    `{issue number: [{"body": ...}, ...]}`。
+
+    只回傳取得完整留言的 issue；呼叫失敗、缺資料、格式不符或留言超過一頁者
+    不列入，由 `_has_comment_match` 的逐張路徑補抓。任一批逾時即不再送其餘批次。
+    """
+    fetched: Dict[int, list] = {}
+    for start in range(0, len(issue_numbers), COMMENT_BATCH_SIZE):
+        try:
+            chunk = _fetch_comment_chunk(issue_numbers[start:start + COMMENT_BATCH_SIZE])
+        except subprocess.TimeoutExpired as exc:
+            sys.stderr.write(
+                f"[framework-issue][WARNING] 批次取留言逾時，其餘改逐張抓取：{exc}\n"
+            )
+            break
+        fetched.update(chunk)
+    return fetched
+
+
+def _fetch_comment_chunk(numbers: list) -> Dict[int, list]:
+    """單次 GraphQL 查詢。gh 在回應帶 errors 時結束碼非 0 但 stdout 仍含可用
+    資料，故不以結束碼判定，改看各 issue 是否有資料。逾時向上拋出
+    `TimeoutExpired`；其他失敗只警告、不中止。"""
+    owner, repo = FRAMEWORK_REPO.split("/")
+    aliases = " ".join(
+        f"i{number}: issue(number: {number}) "
+        "{ comments(first: 100) { nodes { body } pageInfo { hasNextPage } } }"
+        for number in numbers
+    )
+    query = f'query {{ repository(owner: "{owner}", name: "{repo}") {{ {aliases} }} }}'
+    result = None
+    try:
+        result = subprocess.run(
+            ["gh", "api", "graphql", "-f", f"query={query}"],
+            capture_output=True,
+            text=True,
+            timeout=COMMENT_BATCH_TIMEOUT_SECONDS,
+        )
+        repository = json.loads(result.stdout)["data"]["repository"]
+        issues = {number: repository.get(f"i{number}") for number in numbers}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        reason = (result.stderr.strip() if result else "") or str(exc)
+        sys.stderr.write(
+            f"[framework-issue][WARNING] 批次取留言失敗，{len(numbers)} 張改逐張抓取：{reason}\n"
+        )
+        return {}
+
+    fetched: Dict[int, list] = {}
+    unusable = []
+    for number, issue in issues.items():
+        comments, has_next_page = _parse_graphql_comments(issue)
+        if comments is None:
+            unusable.append(number)
+        elif not has_next_page:
+            fetched[number] = comments
+    if unusable:
+        sys.stderr.write(
+            f"[framework-issue][WARNING] 批次取留言缺資料，改逐張抓取：issue {unusable}\n"
+        )
+    return fetched
+
+
+def _parse_graphql_comments(issue: object) -> Tuple[Optional[list], bool]:
+    """取出單張 issue 的 `(留言清單, 是否還有下一頁)`；缺資料或格式不符回傳
+    `(None, False)`。"""
+    try:
+        connection = issue["comments"]
+        has_next_page = connection["pageInfo"]["hasNextPage"]
+        comments = [{"body": node["body"]} for node in connection["nodes"]]
+    except (KeyError, TypeError):
+        return None, False
+    if not isinstance(has_next_page, bool):
+        return None, False
+    return comments, has_next_page
+
+
 def _has_comment_match(issue_number: int, token: str, comment_cache: dict) -> bool:
     """對候選 issue 的全部 comment 本地比對是否含 token（大小寫不敏感）。
 
@@ -971,38 +1055,59 @@ def _search_duplicates_detailed(keyword_groups: list) -> tuple:
     失敗數需回傳而非只印 stderr：查重涵蓋範圍縮小若無法從報告本身得知，
     呼叫端會誤把「整體成功」讀成「查詢皆完整涵蓋」（見 render_dedup_report
     的涵蓋缺口宣告）。
+
+    先完成全部 search，再批次取回命中 issue 的留言，最後才判定命中位置。
     """
-    results = {}
     skipped: list = []
-    comment_cache: dict = {}
-    for group in keyword_groups:
-        hits_by_number = {}
-        for token in _split_keyword_tokens(group):
-            try:
-                for issue in search_issues_by_keyword(token):
-                    entry = hits_by_number.setdefault(
-                        issue["number"], {"issue": issue, "tokens": set(), "fields": set()}
-                    )
-                    entry["tokens"].add(token)
-                    entry["fields"] |= _hit_field_labels(token, issue, comment_cache)
-            except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
-                skipped.append((token, str(exc)))
-                sys.stderr.write(
-                    f"[framework-issue][WARNING] 查重關鍵字「{token}」查詢失敗，略過：{exc}\n"
+    group_hits = {group: _search_group(group, skipped) for group in keyword_groups}
+
+    hit_numbers = dict.fromkeys(number for hits in group_hits.values() for number in hits)
+    comment_cache = fetch_comments_batch(list(hit_numbers))
+
+    results = {
+        group: _rank_hits(hits, comment_cache) for group, hits in group_hits.items()
+    }
+    return results, skipped
+
+
+def _search_group(group: str, skipped: list) -> dict:
+    """逐 token search 一組關鍵字，回傳 `{number: {"issue":, "tokens":}}`；
+    失敗的 token 附加到 `skipped`。"""
+    hits_by_number: dict = {}
+    for token in _split_keyword_tokens(group):
+        try:
+            for issue in search_issues_by_keyword(token):
+                entry = hits_by_number.setdefault(
+                    issue["number"], {"issue": issue, "tokens": set()}
                 )
-        ordered = sorted(
-            hits_by_number.values(),
-            key=lambda entry: (-len(entry["tokens"]), entry["issue"]["number"]),
-        )
-        results[group] = [
+                entry["tokens"].add(token)
+        except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
+            skipped.append((token, str(exc)))
+            sys.stderr.write(
+                f"[framework-issue][WARNING] 查重關鍵字「{token}」查詢失敗，略過：{exc}\n"
+            )
+    return hits_by_number
+
+
+def _rank_hits(hits_by_number: dict, comment_cache: dict) -> list:
+    """依命中 token 數排序並標示每筆命中的 `matched_tokens`／`hit_fields`。"""
+    ordered = sorted(
+        hits_by_number.values(),
+        key=lambda entry: (-len(entry["tokens"]), entry["issue"]["number"]),
+    )
+    ranked = []
+    for entry in ordered:
+        fields: set = set()
+        for token in entry["tokens"]:
+            fields |= _hit_field_labels(token, entry["issue"], comment_cache)
+        ranked.append(
             {
                 **entry["issue"],
                 "matched_tokens": sorted(entry["tokens"]),
-                "hit_fields": sorted(entry["fields"]),
+                "hit_fields": sorted(fields),
             }
-            for entry in ordered
-        ]
-    return results, skipped
+        )
+    return ranked
 
 
 def render_dedup_report(

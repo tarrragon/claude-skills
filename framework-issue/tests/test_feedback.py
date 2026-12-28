@@ -238,6 +238,17 @@ def test_json_flag_changes_output(monkeypatch, capsys, todolist):
         json.loads(text)
 
 
+def test_observers_lists_signatures_after_boundary_in_time_order():
+    """署名依觀測時間排序；摘要含「 by 」時取最後一段；未標記留言沒有署名。"""
+    comments = [
+        {"created_at": "2026-11-12T00:00:00Z", "body": "<!-- observation: 後到 by llm-dev-主控 -->\n內容"},
+        {"created_at": AFTER, "body": "<!-- observation: 被 by 字切開的摘要 by s1 -->\n內容"},
+        {"created_at": AFTER, "body": PLAIN},
+    ]
+    row = feedback.classify_issue(_issue(80, BEFORE), comments, feedback.parse_time(TAG_TIME))
+    assert row["observers"] == ["s1", "llm-dev-主控"]
+
+
 # --- 上一次回饋檢查的時間窗 ---
 
 LAST_CHECK = "2026-11-09T12:00:00Z"  # 早於 TAG_TIME（2026-11-10T04:00:00Z）
