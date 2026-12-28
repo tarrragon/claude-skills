@@ -4,7 +4,7 @@ description: "從需求確認到實作的對話協議：模糊指令澄清（含
 license: MIT
 metadata:
   portable: true
-  version: 0.10.0
+  version: 0.10.1
   category: collaboration-protocol
 ---
 
@@ -42,6 +42,8 @@ metadata:
 純技術實作（grid / flex、ResizeObserver / setInterval、selector 寫法）可自決；使用者會看到的決定（breakpoint、預設尺寸、filter 順序、UI 文字、配色）先列選項給使用者點頭。
 
 判斷標準三問：**UI 上會不會產生使用者感知的差異？選不同會不會影響體驗？寫進 commit 後改動成本高不高？** 任一個「是」 → 該確認。確認時給「選項 + 推薦 + 開放修改」、不要開放問。
+
+例外：要有領域專業才能判斷、使用者又不熟悉該領域時，能低成本改回的自行決定並說明；涉及不可逆、費用、安全、法律或個人資料的，先給結論再請使用者同意。做法見 `references/clarifying-ambiguous-instructions.md`〈「visible 三問」：自決還是確認〉。
 
 ### 2. 同方向失敗 2 次 = 停下驗證假設
 
