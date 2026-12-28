@@ -9,6 +9,10 @@ Pre-Test Scan Hook - 在執行測試前掃描異步資源問題
 這是一個 PreToolUse Hook，在 Claude Code 執行 flutter test 或 dart test 前觸發。
 如果發現問題，會阻止測試執行並顯示修復建議。
 
+為何需要: 測試含未釋放的非同步資源時整批卡住，執行前掃描比逾時後排查便宜。
+來源: CHANGELOG 2.19.0
+對應規則: .claude/skills/test-assertion-design/references/async-resource-cleanup.md〈判準〉
+
 Hook 輸入格式（JSON）：
 {
     "tool_name": "Bash",

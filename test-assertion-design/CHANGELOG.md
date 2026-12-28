@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.10.3（2026-12-28）— 本版變更：
+
+- **hook 檔頭補上動機、來源與依據規則**：27 支 hook 的模組 docstring 各加三行（為何需要、來源、對應規則或無規則依據），規則改動時可由檔頭反查要連動的 hook。只改說明文字，行為不變。
+
 **Version**: 1.10.2（2026-12-26）— 本版變更：
 
 - **框架文件呼叫腳本改用 uv run**（tarrragon/claude#172）：文件中以 `python3` 或 `python` 直接呼叫框架腳本的命令，改為 `uv run --no-project <路徑>`；Windows 沒有 `python3`，照舊寫法執行即失敗。`fix_status.py` 與 `merge_gate.py` 另加 `--with pyyaml`。README 的工具需求表移除需另裝 pyyaml 的一列。新增測試擋下新增的舊寫法。Windows 沒有實機驗證。
