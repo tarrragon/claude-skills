@@ -121,6 +121,8 @@ def _install_main_mocks(
     monkeypatch.setattr(hook, "read_json_from_stdin", lambda logger: input_data)
     monkeypatch.setattr(hook, "is_subagent_environment", lambda data: False)
     monkeypatch.setattr(hook, "parse_worktree_list", lambda logger: worktrees or [])
+    # 本檔測有關項目的呈現；有關與無關的切分見 test_worktree_reminder_scope.py
+    monkeypatch.setattr(hook, "is_related_to_tickets", lambda *_args: True)
 
     unmerged_commits_by_branch = unmerged_commits_by_branch or {}
     monkeypatch.setattr(

@@ -139,6 +139,10 @@ class CreateMessages:
         "  cd {worktree_path} && git status"
     )
 
+    # 框架檔不進版控的專案：帶入框架檔
+    FRAMEWORK_COPIED = "已帶入框架 {count} 檔"
+    FRAMEWORK_COPY_FAILED = "[WARNING] 框架檔未帶入 worktree：{reason}\nworktree 已保留；框架 CLI 會改用主 checkout 的框架。"
+
     # macOS 建置前置檔案自動補齊
     MACOS_XCCONFIG_SYNCED = "已補齊 macOS 建置所需的 xcconfig 檔案（{files}）。"
     MACOS_PODS_HINT = (
@@ -190,7 +194,24 @@ class CleanupMessages:
     NOT_REMOVABLE_CALLER_INSIDE = "呼叫者在此 worktree 內"
     NOT_REMOVABLE_MAIN_CHECKOUT = "主 checkout 不可清除"
     NOT_REMOVABLE_MAIN_UNKNOWN = "無法確認是否為主 checkout：{error}"
+    NOT_REMOVABLE_LOSS = "{count} {label}：{names}"
+    NOT_REMOVABLE_IGNORED_UNAVAILABLE = "讀不到被忽略的檔：{reason}"
     REASON_SEPARATOR = "；"
+
+    # ===== 移除時會一起消失的檔 =====
+    DISPOSABLE_NOTICE = "一併刪除 scratch/ 的自用檔 {count} 個：{names}"
+    LOSS_GROUP = "{count} {label}：\n{names}"
+    LOSS_REJECTED = (
+        "[拒絕] 移除會一併刪除下列檔案，刪除後無法還原：\n{files}\n"
+        "要留的先移到 worktree 以外；確定不要時加 --discard-ignored 重跑（--force 無效）。"
+    )
+    LOSS_DISCARDED = "已依 --discard-ignored 一併刪除無法還原的檔 {count} 個：{names}"
+    LOSS_UNAVAILABLE = (
+        "[拒絕] 讀不到被忽略的檔：{reason}\n"
+        "無法確認會失去什麼，不移除（--force 與 --discard-ignored 都無效）。排除原因後重跑。"
+    )
+    IN_USE_REJECTED = "[停手] {reason}。確認代理人已停止後，以 --unlock 重跑。"
+    DISCARD_NEEDS_TARGET = "[錯誤] --discard-ignored 需搭配 <ticket-id> 或 --branch，不可用於掃描、--merged 或 --if-removable"
 
     # ===== --merged / --if-removable =====
     MERGED_REMOVE_HEADER = "將清除："

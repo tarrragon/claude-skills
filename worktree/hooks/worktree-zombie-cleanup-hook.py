@@ -303,6 +303,26 @@ def remove_worktree(project_root: Path, worktree_path: Path, name: str, logger) 
     return True
 
 
+def check_losses(project_root: Path, worktree_dir: Path) -> Tuple[Optional[str], List[str]]:
+    """移除會失去什麼：(保留理由, 照刪的自用檔)。理由非 None 時不清；匯入失敗、讀不到與逾時都算。"""
+    timeout = budgeted_timeout(_READ_TIMEOUT_SECONDS)
+    if timeout is None:
+        _log_budget_exhausted("check_losses", "ls-files", "保留 worktree")
+        return "整體期限不足，未確認被忽略的檔", []
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        from ignored_loss import removal_findings
+        findings = removal_findings(str(worktree_dir), str(project_root), timeout=timeout)
+    except Exception as exc:  # 判不出會失去什麼就不刪；寫日誌並進摘要
+        logging.getLogger(HOOK_NAME).error("check_losses: %s: %s", type(exc).__name__, exc, exc_info=True)
+        return "讀不到被忽略的檔：{}: {}".format(type(exc).__name__, exc), []
+    if findings.blockers:
+        return "；".join(
+            "{} {}：{}".format(len(item.files), item.label, "、".join(item.files[:5])) for item in findings.blockers
+        ), []
+    return None, findings.disposable
+
+
 # ---------- 核心決策邏輯（純函式） ----------
 
 def decide_action(
@@ -376,6 +396,12 @@ def process_worktree(project_root: Path, worktree_dir: Path, now: float, logger)
     }
 
     if action == "clean":
+        keep_reason, disposable = check_losses(project_root, worktree_dir)
+        if keep_reason:
+            logger.warning("[%s] 殭屍但保留: %s", name, keep_reason)
+            result.update(action="keep-loss", reason=keep_reason)
+            return result
+        result["disposable"] = disposable
         # 移除前先讀取確切 branch ref（移除後 worktree list 即無此條目）
         branch = get_worktree_branch(project_root, worktree_dir)
         success = remove_worktree(project_root, worktree_dir, name, logger)
@@ -397,7 +423,8 @@ def summarize(results: List[Dict[str, Any]]) -> str:
     cleaned = [r for r in results if r.get("action") == "clean" and r.get("success")]
     failed = [r for r in results if r.get("action") == "clean" and not r.get("success")]
     dirty = [r for r in results if r.get("action") == "warn-dirty"]
-    if not (cleaned or failed or dirty):
+    kept = [r for r in results if r.get("action") == "keep-loss"]
+    if not (cleaned or failed or dirty or kept):
         return ""
     lines = [f"[worktree-zombie-cleanup] 掃描 {len(results)} 個 agent worktree:"]
     if cleaned:
@@ -405,6 +432,14 @@ def summarize(results: List[Dict[str, Any]]) -> str:
         branch_deleted = [r for r in cleaned if r.get("branch_deleted")]
         if branch_deleted:
             lines.append(f"  - 已刪分支: {len(branch_deleted)} 個")
+        for r in cleaned:
+            files = r.get("disposable")
+            if files:
+                lines.append(f"      * {r['name']} 一併刪除 scratch/ 的自用檔 {len(files)} 個：{'、'.join(files)}")
+    if kept:
+        lines.append(f"  - 殭屍但有無法還原的檔，保留: {len(kept)} 個")
+        for r in kept:
+            lines.append(f"      * {r['name']} ({r['reason']})")
     if dirty:
         lines.append(f"  - 殭屍但 dirty 保留: {len(dirty)} 個")
         for r in dirty:

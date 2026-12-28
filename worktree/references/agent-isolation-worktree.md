@@ -30,15 +30,18 @@ Claude Code 的 Agent tool 設定 `isolation: "worktree"` 派發 subagent 時，
 
 ## gitignored 檔在合併與移除時的去留
 
-gitignored 檔（含專案根的 `scratch/`）不算 worktree 的變更，不擋任何乾淨檢查，也不受任何一步保留。
+gitignored 檔（含專案根的 `scratch/`）不算 worktree 的變更，不擋 git 的乾淨檢查。
 
 | 時機 | gitignored 檔的結果 |
 |------|--------------------|
 | `/worktree merge` | 不擋合併（乾淨檢查讀 `git status --porcelain`，不列 gitignored 檔）；不在任何提交內，不會帶到 main，仍留在該 worktree |
-| `/worktree cleanup` | 不擋清理；`git worktree remove` 不需 `--force`，連同目錄一起刪除 |
+| `/worktree cleanup`、`ticket track complete` 的自動清理 | 有 `.env`、憑證、`settings.local.json`、`.claude/plans`、`analyses`、`handoff` 下的檔且主 checkout 沒有相同內容：不清，列出檔名。`scratch/`：照刪，列出檔名與數量（其下 `build`、`public`、`node_modules` 等可重新產生的目錄以目錄名列為一項）。其他被忽略檔：直接刪除，不列出 |
+| 精確模式加 `--discard-ignored` | 無法還原的檔也一併刪除，列出檔名 |
 | 平台在代理人結束時自動移除 | 沒有提交且 `git status` 乾淨的隔離 worktree 會整個移除，gitignored 檔一起刪除 |
 
-**Why**：清理與自動移除刪的是整個目錄，判斷「有沒有變更」時又看不到 gitignored 檔，刪除前不會有任何提示。
+**框架檔不進版控的專案**：`.claude/` 下的框架檔在 worktree 內也是 gitignored 檔。`worktree create` 會把它們複製進來，Claude Code 建立的 worktree 由專案根的 `.worktreeinclude` 帶入。在 worktree 內改框架檔，修改不會進任何提交；`worktree cleanup`、結案清理與 SessionStart 的殭屍清理遇到改過的框架檔會停下並列出，確定不要時加 `--discard-ignored`。平台在代理人結束時自動移除的 worktree 不經這項檢查。要保留的修改，先在主 checkout 的 main 把該 skill 改為專案追蹤（`sync-claude-pull.py --track-skill <名稱>`），再開 worktree。
+
+**Why**：清理與自動移除刪的是整個目錄，判斷「有沒有變更」時又看不到 gitignored 檔，所以清理前另外檢查無法還原的檔。
 
 **Action**：自用的排查檔可以放 `scratch/<票號>/`；要交付或供票面引用的產物存到 worktree 以外，數值與結論寫進票面。派發端的約束句見 `.claude/references/agent-dispatch-template.md`〈暫存檔與產物的存放位置約束句〉。
 

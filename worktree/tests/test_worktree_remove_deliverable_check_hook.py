@@ -8,10 +8,14 @@ worktree-remove-deliverable-check-hook 測試套件（1.2.0-W1-030 Guard A）
 
 import importlib.util
 import logging
+import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import ignored_loss  # noqa: E402
 
 _HOOK_FILE = (
     Path(__file__).resolve().parent.parent
@@ -231,6 +235,13 @@ class TestMainEmptyTargetLogging:
         assert not any("無法靜態解析" in m for _, m in records)
 
 
+def _no_ignored_loss(monkeypatch):
+    """假路徑的放行案例：Guard D 的判定另有真實 git 測試，此處固定為沒有可失去的檔。"""
+    monkeypatch.setattr(
+        ignored_loss, "removal_findings", lambda *a, **k: ignored_loss.RemovalFindings([], [])
+    )
+
+
 class TestMain:
     def test_non_remove_command_passes(self):
         with patch.object(
@@ -253,7 +264,8 @@ class TestMain:
         assert "Guard A" in captured.err
         assert "app/lib/foo.dart" in captured.err
 
-    def test_pass_when_no_unmerged_deliverable_and_clean(self, capsys):
+    def test_pass_when_no_unmerged_deliverable_and_clean(self, capsys, monkeypatch):
+        _no_ignored_loss(monkeypatch)
         data = {"tool_input": {"command": "git worktree remove .claude/worktrees/agent-abc"}}
         with patch.object(hook, "read_json_from_stdin", return_value=data), patch.object(
             hook, "_branch_of_worktree", return_value="feat/x"
@@ -262,14 +274,16 @@ class TestMain:
         ):
             assert hook.main() == 0
 
-    def test_pass_when_branch_not_found_and_clean(self):
+    def test_pass_when_branch_not_found_and_clean(self, monkeypatch):
+        _no_ignored_loss(monkeypatch)
         data = {"tool_input": {"command": "git worktree remove some-path"}}
         with patch.object(hook, "read_json_from_stdin", return_value=data), patch.object(
             hook, "_branch_of_worktree", return_value=None
         ), patch.object(hook, "_dirty_status", return_value=[]):
             assert hook.main() == 0
 
-    def test_pass_when_git_query_fails(self):
+    def test_pass_when_git_query_fails(self, monkeypatch):
+        _no_ignored_loss(monkeypatch)
         data = {"tool_input": {"command": "git worktree remove some-path"}}
         with patch.object(hook, "read_json_from_stdin", return_value=data), patch.object(
             hook, "_branch_of_worktree", return_value="feat/x"
@@ -400,7 +414,8 @@ class TestMain:
         captured = capsys.readouterr()
         assert "階段 3：清理後 / Guard C" in captured.err
 
-    def test_pass_when_clean_working_tree(self):
+    def test_pass_when_clean_working_tree(self, monkeypatch):
+        _no_ignored_loss(monkeypatch)
         data = {"tool_input": {"command": "git worktree remove .claude/worktrees/agent-abc"}}
         with patch.object(hook, "read_json_from_stdin", return_value=data), patch.object(
             hook, "_branch_of_worktree", return_value="feat/x"
@@ -739,3 +754,90 @@ class TestGuardABaseRepo:
             ("/x/y-wt", "/x/y"),
             ("wt-b", None),
         ]
+
+
+# ---------------------------------------------------------------------------
+# Guard D：被忽略且無法還原的檔（真實 git）
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def ignored_wt(repo):
+    """已合併且乾淨、.gitignore 排除 .env / scratch/ / private/ 的 worktree。"""
+    (repo / ".gitignore").write_text(".env\nscratch/\nprivate/\n")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore")
+    return _add_worktree(repo, "ignored", "feat/ignored")
+
+
+def _remove_rc(repo, wt):
+    return _run_main("git -C {} worktree remove {}".format(repo, wt))
+
+
+class TestGuardDIgnoredLoss:
+    def test_env_file_blocks_with_discard_hint(self, repo, ignored_wt, capsys):
+        (ignored_wt / ".env").write_text("SECRET=1\n")
+        assert _remove_rc(repo, ignored_wt) == 2
+        err = capsys.readouterr().err
+        assert "Guard D" in err
+        assert ".env" in err
+        assert "worktree cleanup --branch feat/ignored --discard-ignored" in err
+
+    def test_no_ignored_files_passes(self, repo, ignored_wt):
+        assert _remove_rc(repo, ignored_wt) == 0
+
+    def test_scratch_only_passes(self, repo, ignored_wt):
+        (ignored_wt / "scratch").mkdir()
+        (ignored_wt / "scratch" / "a.md").write_text("note\n")
+        assert _remove_rc(repo, ignored_wt) == 0
+
+    def test_import_failure_blocks_with_reason(self, repo, ignored_wt, capsys):
+        with patch.dict(sys.modules, {"ignored_loss": None}):
+            assert _remove_rc(repo, ignored_wt) == 2
+        err = capsys.readouterr().err
+        assert "讀不到 worktree 內被忽略的檔" in err
+        assert "ModuleNotFoundError" in err
+
+    def test_listing_timeout_blocks_with_reason(self, repo, ignored_wt, capsys):
+        seen = {}
+
+        def fail(*args, **kwargs):
+            seen.update(kwargs)
+            raise ignored_loss.IgnoredFilesUnavailable("逾時")
+
+        with patch.object(ignored_loss, "removal_findings", fail):
+            assert _remove_rc(repo, ignored_wt) == 2
+        assert seen == {"timeout": 15}
+        assert "逾時" in capsys.readouterr().err
+
+    def test_unreadable_ignored_directory_blocks(self, repo, ignored_wt, capsys):
+        private = ignored_wt / "private"
+        private.mkdir()
+        (private / "key.txt").write_text("k\n")
+        private.chmod(0)
+        try:
+            assert _remove_rc(repo, ignored_wt) == 2
+        finally:
+            private.chmod(0o755)
+        assert "讀不到 worktree 內被忽略的檔" in capsys.readouterr().err
+
+    def test_unknown_main_checkout_blocks(self, repo, ignored_wt, capsys):
+        with patch.object(hook, "get_main_checkout_root", return_value=None):
+            assert _remove_rc(repo, ignored_wt) == 2
+        assert "找不到主 checkout" in capsys.readouterr().err
+
+    def test_registered_check_blocks_without_changing_hook(self, repo, ignored_wt, capsys):
+        def fake_check(ctx):
+            return ignored_loss.LossFinding("個框架檔有本地修改", ["x.py"])
+
+        with patch.object(ignored_loss, "LOSS_CHECKS", [*ignored_loss.LOSS_CHECKS, fake_check]):
+            assert _remove_rc(repo, ignored_wt) == 2
+        assert "x.py" in capsys.readouterr().err
+
+    def test_detached_worktree_suggests_deleting_files(self, repo, ignored_wt, capsys):
+        _git(ignored_wt, "checkout", "-q", "--detach")
+        (ignored_wt / ".env").write_text("SECRET=1\n")
+        assert _remove_rc(repo, ignored_wt) == 2
+        err = capsys.readouterr().err
+        assert "Guard D" in err
+        assert "此 worktree 沒有分支，刪掉上列檔案後重試" in err

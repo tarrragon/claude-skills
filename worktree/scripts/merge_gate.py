@@ -299,6 +299,27 @@ def load_declaration_at(repo: str, ref: str) -> Declaration:
     return parse_declaration(proc.stdout.decode("utf-8", "replace"))
 
 
+def _declaration_uncommitted(repo: str) -> bool:
+    """主 checkout 磁碟上有宣告檔而 HEAD 沒有（被忽略、未追蹤、已暫存未提交）。
+
+    磁碟內容只判定存在，不解析。git 失敗、逾時視為未提交（保守擋下）。
+    """
+    if not (Path(repo) / DECLARATION_PATH).is_file():
+        return False
+    try:
+        return _git(["cat-file", "-e", f"HEAD:{DECLARATION_PATH}"], repo).returncode != 0
+    except (OSError, subprocess.SubprocessError) as exc:
+        sys.stderr.write(f"[宣告] 無法以 git 確認 {DECLARATION_PATH} 是否已提交：{exc}\n")
+        return True
+
+
+_UNCOMMITTED_DECLARATION_MESSAGE = (
+    f"[宣告] {DECLARATION_PATH} 在主 checkout 的磁碟上，但沒有提交，閘門讀不到它；本次未執行任何套件，不合併。"
+    f"處置：在合併目標分支（通常是 main）提交宣告檔後重送：git add -f {DECLARATION_PATH}，再 git commit。"
+    "被 .gitignore 忽略時 -f 仍可加入，不必先移除規則。只提交在其他分支時，閘門讀不到宣告，不會跑其中的套件。"
+)
+
+
 def load_base_declaration(repo: str, ref: str):
     """合併基準的宣告，供宣告檔自身被改動時比對；無法讀取或解析時回傳該 DeclarationError。"""
     try:
@@ -1374,6 +1395,7 @@ class MergeGate:
         self.runner = runner or default_runner
         self.project_root = project_root or repo
         self.verified_suites: dict = {}  # 套件 -> 該套件最近一次確認綠燈（含沿用）的合併 commit
+        self.verified_scopes: dict = {}  # 套件 -> 該次綠燈實跑的範圍（子集／全套件／改動檔），沿用時不變
         self.suite_runs = 0
         self._held = None  # 持有中的 SlotHold（未取得名額時為 None）
         self._own: Optional[tuple] = None  # (內容鍵, 本票分支 sha)：follower 讀認領與裁決用
@@ -1716,7 +1738,8 @@ class MergeGate:
         hits = _dict_records("not_executed", found)
         for suite, info in sorted(hits.items()):
             print(f"[合併前測試] WARNING：套件 {suite} 在 main 定期全套件未執行（名額等待逾時，"
-                  f"{info.get('at', '時間未知')}），沒有全套件結果可作補償；本次不跑子集、不沿用重試結果")
+                  f"{info.get('at', '時間未知')}），沒有全套件結果可作補償；需實跑時跑全套件，"
+                  "本次合併內已綠燈且 main 只被豁免路徑推進者沿用該結果")
         return set(found), hits
 
     def _env_error_hits(self, suites: list) -> tuple:
@@ -1808,12 +1831,27 @@ class MergeGate:
             return None
         return last
 
+    def _reusable_while_not_executed(self, suite: str, commit: str) -> Optional[str]:
+        """套件只因定期全套件未執行而要重跑時可沿用的 commit；否則 None。
+
+        比 _reusable 嚴：上次驗過的 commit 到新 commit 的改動須全在豁免路徑，「不觸及此套件」不夠。
+        """
+        last = self.verified_suites.get(suite)
+        if last is None:
+            return None
+        diff = changed_paths_between(self.repo, last, commit)
+        if diff is None or not all(is_reuse_exempt(p) for p in diff):
+            return None
+        return last
+
     def __call__(self, commit: str, ref: str, expected_old: str, attempt: int) -> CheckResult:
         try:
             decl = load_declaration_at(self.repo, commit)  # 先於範圍判定：格式錯誤 fail-closed，不得因免跑而放行
         except DeclarationError as exc:
             return CheckResult(False, f"[宣告] 套件宣告格式錯誤，閘門判紅：{exc}", cause=CAUSE_DECLARATION)
         if decl is None:
+            if _declaration_uncommitted(self.repo):
+                return CheckResult(False, _UNCOMMITTED_DECLARATION_MESSAGE, cause=CAUSE_DECLARATION)
             print(f"[合併前測試] INFO：未找到專案宣告 {DECLARATION_PATH}，沿用內建 Flutter 對應")
         paths = changed_paths_between(self.repo, expected_old, commit)
         if paths is None:
@@ -1838,10 +1876,20 @@ class MergeGate:
             stuck_forced, stuck = self._undetermined_hits(suites)
             skipped_forced, skipped = self._skipped_hits(suites)
             env_forced, env_failed = self._env_error_hits(suites)
+            # 只因未執行而強制：紀錄是物件（skipped），且不屬其他強制原因（讀不到暫停狀態時全部屬 forced）
+            only_skipped = set(skipped) - forced - stuck_forced - env_forced
             forced = forced | stuck_forced | skipped_forced | env_forced
             todo = []
             for suite in suites:
-                if suite in forced:  # 暫停中或暫停狀態不明：不沿用重試結果
+                if suite in only_skipped:
+                    last = self._reusable_while_not_executed(suite, commit)
+                    if last is not None:
+                        _emit_result(self.repo, _suite_result_line(
+                            suite, "沿用", f"沿用 {last[:12]} 的驗證結果（{self.verified_scopes.get(suite, '範圍未記錄')}；"
+                            "套件未執行中，main 只被豁免路徑推進）", 0.0))
+                        self.verified_suites[suite] = commit
+                        continue
+                if suite in forced:  # 暫停中、未判定、未執行、環境錯誤或暫停狀態不明：不依套件範圍沿用
                     todo.append(suite)
                     continue
                 last = self._reusable(suite, commit, snap)
@@ -1867,8 +1915,10 @@ class MergeGate:
             greens: list = []  # 本輪綠燈的套件；狀態比對無違規後才記為已驗證
             verdict = _run_suites(todo, snap, self.project_root, self.runner, self.repo,
                                   on_green=greens.append, tag=commit, paths=paths, subsets=subsets)
-            full_greens = [s for s in greens if s not in subsets  # 子集與只檢查改動檔都不是全套件
-                           and existing_changed_files(s, load_declaration(snap), paths, snap) is None]
+            scopes = {s: "子集" if s in subsets
+                      else "改動檔" if existing_changed_files(s, load_declaration(snap), paths, snap) is not None
+                      else "全套件" for s in greens}
+            full_greens = [s for s in greens if scopes[s] == "全套件"]  # 子集與只檢查改動檔都不是全套件
             attribution = classify_state_changes(self.repo, state_before, state_snapshot(self.repo), offset)
         if attribution.external:
             print(f"{STATE_EXTERNAL_MESSAGE}\n{_state_list(attribution.external)}", end="")
@@ -1879,6 +1929,7 @@ class MergeGate:
             return CheckResult(False, violation + verdict.reason, kind, CAUSE_STATE_POLLUTION)
         for suite in greens:  # 後面的套件紅燈時，前面已綠者仍記錄供重試沿用
             self.verified_suites[suite] = commit
+            self.verified_scopes[suite] = scopes[suite]
         record_green = getattr(self.periodic, "record_green", None)
         if full_greens and record_green is not None:
             record_green(full_greens, commit)  # 定期全套件據此沿用未觸及的套件

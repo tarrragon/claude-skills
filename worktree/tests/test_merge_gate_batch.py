@@ -871,3 +871,154 @@ class TestEnvErrorBatch:
         gate._held, gate._own = object(), ("k", "0" * 40)
         out = gate.followed_outcome("feat/x", "main")
         assert out.kind == kind and out.cause == cause
+
+
+# ---------- 未執行中的沿用不跨批次組合（4.0.0-W1-986） ----------
+
+class TestNotExecutedReuseAcrossCombinations:
+    """flutter 套件記為未執行：拆批對半與剔除成員後的組合都與上次驗過的 commit 不同，須實跑。"""
+
+    def run_batch(self, repo, alive=None, red=None):
+        for i in (1, 2, 3, 4):
+            make_branch(repo, f"feat/t{i}", [f"lib/f{i}.txt"])
+        state = repo / mg.PERIODIC_STATE_FILE
+        state.parent.mkdir(parents=True, exist_ok=True)
+        state.write_text(json.dumps({"not_executed": {"flutter": {"head": "h", "at": "x"}}}))
+        runs, checked = [], []
+
+        def run(argv, cwd):
+            if "pub" in argv:
+                art = Path(cwd) / ".dart_tool" / "package_config.json"
+                art.parent.mkdir(exist_ok=True)
+                art.write_text("{}")
+                return 0, ""
+            runs.append(git(Path(cwd), "rev-parse", "HEAD"))
+            broken = red is not None and (Path(cwd) / red).read_text() != "base\n"
+            return (1, "1 failed") if broken else (0, "1 passed")
+
+        periodic = mg.PeriodicSuite(str(repo), runner=run, slot_idle=lambda: False, launcher=lambda r: None)
+        gate = mg.MergeGate(str(repo), run, periodic=periodic)
+
+        def check(commit, ref, old, attempt):
+            checked.append(commit)
+            return gate(commit, ref, old, attempt)
+
+        dropped, refused = [], []
+        out = mc.merge_branch_cas(
+            "feat/t1", repo=str(repo), pre_merge_check=check, exempt_paths=mg.is_reuse_exempt,
+            batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"], alive=alive,
+                            dropped=dropped, refused=refused))
+        assert out.ok, out.error
+        return runs, checked, dropped, refused
+
+    def test_bisected_batch_runs_every_combination(self, repo):
+        runs, checked, _dropped, refused = self.run_batch(repo, red="lib/f3.txt")
+        assert [b for b, _ in refused] == ["feat/t3"]
+        assert len(checked) == 4 and runs == checked
+
+    def test_removed_member_reruns_the_new_combination(self, repo):
+        seen = {"n": 0}
+
+        def alive(item):
+            if item.branch != "feat/t2":
+                return True
+            seen["n"] += 1
+            return seen["n"] == 1  # 成鏈時在，寫入前已離場
+
+        runs, checked, dropped, _refused = self.run_batch(repo, alive=alive)
+        assert dropped == ["feat/t2"]
+        assert len(checked) == 2 and runs == checked
+
+    def test_bisect_prefix_retried_after_ticket_commit_is_reused(self, repo, capsys):
+        """鏈尾紅、前綴綠、寫入被票務提交搶先、跟隨者離場：重試的組合與已綠前綴相同，沿用。"""
+        for i in (1, 2):
+            make_branch(repo, f"feat/t{i}", [f"lib/f{i}.txt"])
+        runs, checked = [], []
+
+        def run(argv, cwd):
+            if "pub" in argv:
+                art = Path(cwd) / ".dart_tool" / "package_config.json"
+                art.parent.mkdir(exist_ok=True)
+                art.write_text("{}")
+                return 0, ""
+            runs.append(git(Path(cwd), "rev-parse", "HEAD"))
+            return (1, "1 failed") if len(runs) == 1 else (0, "1 passed")
+
+        periodic = mg.PeriodicSuite(str(repo), runner=run, slot_idle=lambda: False, launcher=lambda r: None)
+        gate = mg.MergeGate(str(repo), run, periodic=periodic)
+
+        def check(commit, ref, old, attempt):
+            result = gate(commit, ref, old, attempt)
+            checked.append(commit)
+            if len(checked) == 2:
+                state = repo / mg.PERIODIC_STATE_FILE
+                state.parent.mkdir(parents=True, exist_ok=True)
+                state.write_text(json.dumps({"not_executed": {"flutter": {"head": "h", "at": "x"}}}))
+                commit_file(repo, "docs/work-logs/v1/tickets/1.0.0-W1-001.md", "x\n", "ticket")
+            return result
+
+        out = mc.merge_branch_cas(
+            "feat/t1", repo=str(repo), pre_merge_check=check, exempt_paths=mg.is_reuse_exempt,
+            batch=hooks_for(repo, ["feat/t2"], alive=lambda _i: len(checked) < 2))
+        assert out.ok, out.error
+        assert len(checked) == 3 and runs == checked[:2]
+        assert f"沿用 {checked[1][:12]} 的驗證結果（全套件；套件未執行中" in capsys.readouterr().out
+
+
+# ---------- 整鏈綠燈的沿用要求成員與順序相同（4.0.0-W1-986） ----------
+
+class TestChainGreenReuseRequiresSameMembers:
+    """整鏈綠燈後寫入被票務提交搶先；重試時成員離場，剩下的組合沒測過，須重新檢查。"""
+
+    def run_batch(self, repo, leaves=None, red_without_t2=False):
+        """leaves：None 成員不變；"dead" 重試前 t2 程序消失；"seize" 重試時搶不到 t2 的認領。"""
+        for i in (1, 2, 3):
+            make_branch(repo, f"feat/t{i}", [f"lib/f{i}.txt"])
+        checked, seizes = [], []
+
+        def check(commit, ref, old, attempt):
+            checked.append(commit)
+            if len(checked) == 1:
+                commit_file(repo, "docs/work-logs/v1/tickets/1.0.0-W1-001.md", "x\n", "ticket")
+            files = git(repo, "ls-tree", "-r", "--name-only", commit, "lib")
+            content = {f: git(repo, "show", f"{commit}:{f}") for f in files.splitlines()}
+            if red_without_t2 and content["lib/f2.txt"] == "base" and content["lib/f3.txt"] != "base":
+                return mc.CheckResult(False, "[flutter] 紅燈")
+            return mc.CheckResult(True)
+
+        def seize(item):
+            if item.branch != "feat/t2":
+                return True
+            seizes.append(1)
+            return not (leaves == "seize" and len(seizes) >= 2)
+
+        hooks = hooks_for(repo, ["feat/t2", "feat/t3"], refused=[], dropped=[],
+                          alive=lambda i: not (leaves == "dead" and checked and i.branch == "feat/t2"
+                                               and len(seizes) >= 1))
+        hooks.seize = seize
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=check,
+                                  exempt_paths=mg.is_reuse_exempt, batch=hooks)
+        assert out.ok, out.error
+        return checked
+
+    @staticmethod
+    def lib_tree(repo, rev):
+        return git(repo, "rev-parse", f"{rev}:lib")
+
+    @pytest.mark.parametrize("leaves", ["dead", "seize"])
+    def test_departure_rechecks_the_remaining_combination(self, repo, leaves):
+        checked = self.run_batch(repo, leaves=leaves)
+        assert len(checked) == 2
+        assert self.lib_tree(repo, "main") == self.lib_tree(repo, checked[1])
+        assert git(repo, "show", "main:lib/f2.txt") == "base"
+
+    @pytest.mark.parametrize("leaves", ["dead", "seize"])
+    def test_red_remaining_combination_is_not_written(self, repo, leaves):
+        self.run_batch(repo, leaves=leaves, red_without_t2=True)
+        assert git(repo, "show", "main:lib/f3.txt") == "base"
+        assert git(repo, "show", "main:lib/f1.txt") == "feat/t1"
+
+    def test_unchanged_members_still_reuse(self, repo):
+        checked = self.run_batch(repo)
+        assert len(checked) == 1
+        assert self.lib_tree(repo, "main") == self.lib_tree(repo, checked[0])

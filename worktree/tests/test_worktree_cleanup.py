@@ -21,6 +21,14 @@ from cleanup_command import (
 from messages import CleanupMessages
 
 
+def _stub_removal_checks(monkeypatch):
+    """假路徑沒有實體 worktree：略過被忽略檔與派發紀錄檢查。"""
+    from ignored_loss import RemovalFindings
+
+    monkeypatch.setattr("cleanup_command._find_losses", lambda path: RemovalFindings([], []))
+    monkeypatch.setattr("cleanup_command._dispatch_not_removable_reason", lambda *args: None)
+
+
 class TestCleanupSuccess:
     """cleanup 成功場景"""
 
@@ -58,6 +66,7 @@ class TestCleanupSuccess:
         monkeypatch.setattr("worktree_manager.get_worktree_list", mock_get_worktree_list)
         monkeypatch.setattr("cleanup_command.get_worktree_list", mock_get_worktree_list)
 
+        _stub_removal_checks(monkeypatch)
         exit_code = cmd_cleanup("0.1.1-W9-001")
 
         assert exit_code == 0
@@ -158,6 +167,7 @@ class TestCleanupLevel2:
         monkeypatch.setattr("worktree_manager.get_worktree_list", mock_get_worktree_list)
         monkeypatch.setattr("cleanup_command.get_worktree_list", mock_get_worktree_list)
 
+        _stub_removal_checks(monkeypatch)
         exit_code = cmd_cleanup("0.1.1-W9-002", force=False)
 
         assert exit_code == 1
@@ -198,6 +208,7 @@ class TestCleanupLevel2:
         monkeypatch.setattr("worktree_manager.get_worktree_list", mock_get_worktree_list)
         monkeypatch.setattr("cleanup_command.get_worktree_list", mock_get_worktree_list)
 
+        _stub_removal_checks(monkeypatch)
         exit_code = cmd_cleanup("0.1.1-W9-002", force=True)
 
         assert exit_code == 0
@@ -238,6 +249,7 @@ class TestCleanupLevel3:
         monkeypatch.setattr("worktree_manager.get_worktree_list", mock_get_worktree_list)
         monkeypatch.setattr("cleanup_command.get_worktree_list", mock_get_worktree_list)
 
+        _stub_removal_checks(monkeypatch)
         exit_code = cmd_cleanup("0.1.1-W9-002", force=False)
 
         assert exit_code == 1
@@ -278,6 +290,7 @@ class TestCleanupLevel3:
         monkeypatch.setattr("worktree_manager.get_worktree_list", mock_get_worktree_list)
         monkeypatch.setattr("cleanup_command.get_worktree_list", mock_get_worktree_list)
 
+        _stub_removal_checks(monkeypatch)
         exit_code = cmd_cleanup("0.1.1-W9-002", force=True)
 
         assert exit_code == 0
@@ -411,6 +424,7 @@ class TestCleanupError:
         monkeypatch.setattr("worktree_manager.get_worktree_list", mock_get_worktree_list)
         monkeypatch.setattr("cleanup_command.get_worktree_list", mock_get_worktree_list)
 
+        _stub_removal_checks(monkeypatch)
         exit_code = cmd_cleanup("0.1.1-W9-001")
 
         # 分支殘留屬清理未完成：rc 非 0（原行為回 0，失敗被當成功）
@@ -730,6 +744,7 @@ class TestLevel1StatusFailure:
 
     def test_pass_message_only_when_zero_changes(self, monkeypatch, capsys):
         self._setup(monkeypatch, (True, ""))
+        _stub_removal_checks(monkeypatch)
         assert cmd_cleanup("0.1.1-W9-001") == 0
         assert "Level 1 檢查：通過（無未 commit 變更）" in capsys.readouterr().out
 
@@ -737,7 +752,8 @@ class TestLevel1StatusFailure:
         """半刪 worktree 走收尾路徑時有變更，不得印「無未 commit 變更」。"""
         self._setup(monkeypatch, (True, " D a.txt\n D b.txt"))
         monkeypatch.setattr("cleanup_command._recovery_unmet_conditions", lambda p: [])
-        cmd_cleanup("0.1.1-W9-001")
+        _stub_removal_checks(monkeypatch)
+        assert cmd_cleanup("0.1.1-W9-001") == 0
         out = capsys.readouterr().out
         assert "無未 commit 變更" not in out and "2 個變更皆為已追蹤檔刪除" in out
 
@@ -1074,6 +1090,7 @@ class TestCleanupMerged:
         assert lab.exists(done) == (False, False)
         assert lab.exists(busy) == (True, True)
         assert done["ticket"] in out and "scratch/sub/note.txt" in out
+        assert "一併刪除 scratch/ 的自用檔 1 個" in out
         assert busy["ticket"] in out and "票狀態為 in_progress" in out
 
     def test_nothing_removable_is_zero(self, lab, monkeypatch, capsys):
@@ -1203,3 +1220,157 @@ class TestLevel1HalfRemovedMessage:
         cmd_cleanup(item["ticket"])
         out = capsys.readouterr().out
         assert "Level 1 檢查：通過（無未 commit 變更）" in out and "半刪" not in out
+
+
+# ===== 移除時會一起消失的被忽略檔 =====
+
+# (名稱, 旗標, 擋下時的結束碼)；--if-removable 同時是 ticket complete 自動清理走的路徑
+_PATHS = [
+    ("merged", ["--merged"], 0),
+    ("if-removable", ["{ticket}", "--if-removable"], 0),
+    ("exact", ["{ticket}"], 1),
+    ("exact-force", ["{ticket}", "--force"], 1),
+]
+
+
+def _argv(flags, item):
+    return [flag.format(ticket=item["ticket"]) for flag in flags]
+
+
+def _ignored(lab, item, *rels, content="v"):
+    """寫入被忽略檔；規則放 info/exclude，linked worktree 共用。"""
+    exclude = lab.root / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text(".env\n.env.*\nnode_modules/\nconf/\n")
+    for rel in rels:
+        path = item["path"] / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+
+
+@pytest.fixture
+def loss_lab(lab, monkeypatch):
+    """lab 的 get_project_root 指向非 repo 目錄；主 checkout 解析固定回 lab.root。"""
+    monkeypatch.setattr(cleanup_command, "resolve_main_checkout_root", lambda root: str(lab.root))
+    return lab
+
+
+@pytest.mark.parametrize("name, flags, blocked_code", _PATHS, ids=[p[0] for p in _PATHS])
+class TestIgnoredFilesOnEveryPath:
+    def test_env_missing_in_main_blocks(self, loss_lab, monkeypatch, capsys, name, flags, blocked_code):
+        item = loss_lab.add(1)
+        _ignored(loss_lab, item, ".env")
+        assert _run_cli(monkeypatch, *_argv(flags, item)) == blocked_code
+        assert loss_lab.exists(item) == (True, True)
+        assert ".env" in capsys.readouterr().out
+
+    def test_scratch_only_is_removed_and_listed(self, loss_lab, monkeypatch, capsys, name, flags, blocked_code):
+        item = loss_lab.add(1)
+        _ignored(loss_lab, item, "scratch/排查.md", "scratch/b.txt")
+        assert _run_cli(monkeypatch, *_argv(flags, item)) == 0
+        assert loss_lab.exists(item) == (False, False)
+        assert "一併刪除 scratch/ 的自用檔 2 個：scratch/b.txt、scratch/排查.md" in capsys.readouterr().out
+
+    def test_scratch_with_root_env_blocks(self, loss_lab, monkeypatch, capsys, name, flags, blocked_code):
+        item = loss_lab.add(1)
+        _ignored(loss_lab, item, "scratch/b.txt", ".env")
+        assert _run_cli(monkeypatch, *_argv(flags, item)) == blocked_code
+        assert (item["path"] / ".env").exists() and (item["path"] / "scratch" / "b.txt").exists()
+
+    @pytest.mark.parametrize("kind", ["none", "node_modules", "env-same-as-main"])
+    def test_nothing_to_lose_is_removed(self, loss_lab, monkeypatch, capsys, name, flags, blocked_code, kind):
+        item = loss_lab.add(1)
+        rel = {"none": [], "node_modules": ["node_modules/p/.env"], "env-same-as-main": [".env"]}[kind]
+        _ignored(loss_lab, item, *rel)
+        if kind == "env-same-as-main":
+            (loss_lab.root / ".env").write_text("v")
+        assert _run_cli(monkeypatch, *_argv(flags, item)) == 0
+        assert loss_lab.exists(item) == (False, False)
+
+    def test_registered_check_blocks_without_code_change(
+            self, loss_lab, monkeypatch, capsys, name, flags, blocked_code):
+        import ignored_loss
+
+        item = loss_lab.add(1)
+        fake = ignored_loss.LossFinding("個框架檔有本地修改", ["x.py"])
+        monkeypatch.setattr(ignored_loss, "LOSS_CHECKS", [lambda ctx: fake])
+        assert _run_cli(monkeypatch, *_argv(flags, item)) == blocked_code
+        assert loss_lab.exists(item) == (True, True)
+        assert "x.py" in capsys.readouterr().out
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root 不受權限限制")
+@pytest.mark.parametrize("flags, code", [
+    (["{ticket}", "--if-removable"], 0), (["{ticket}", "--discard-ignored"], 1)])
+def test_unreadable_ignored_dir_is_never_removed(loss_lab, monkeypatch, capsys, flags, code):
+    item = loss_lab.add(1)
+    _ignored(loss_lab, item, "conf/a/.env.x")
+    folder = item["path"] / "conf" / "a"
+    folder.chmod(0)
+    try:
+        assert _run_cli(monkeypatch, *_argv(flags, item)) == code
+    finally:
+        folder.chmod(0o755)
+    assert loss_lab.exists(item) == (True, True)
+    assert (folder / ".env.x").exists() and (item["path"] / "a.txt").exists()
+    assert "讀不到被忽略的檔" in capsys.readouterr().out
+
+
+class TestDiscardIgnored:
+    @pytest.mark.parametrize("target", [["{ticket}"], ["--branch", "{branch}"]])
+    def test_discard_removes_and_lists(self, loss_lab, monkeypatch, capsys, target):
+        item = loss_lab.add(1)
+        _ignored(loss_lab, item, ".env")
+        argv = [part.format(**item) for part in target]
+        assert _run_cli(monkeypatch, *argv) == 1
+        assert loss_lab.exists(item) == (True, True)
+        assert _run_cli(monkeypatch, *argv, "--discard-ignored") == 0
+        assert loss_lab.exists(item) == (False, False)
+        assert "已依 --discard-ignored 一併刪除無法還原的檔 1 個：.env" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("flags", [[], ["--merged"], ["{ticket}", "--if-removable"]])
+    def test_discard_without_precise_target_exits_two(self, loss_lab, monkeypatch, capsys, flags):
+        item = loss_lab.add(1)
+        _ignored(loss_lab, item, ".env")
+        assert _run_cli(monkeypatch, *_argv(flags, item), "--discard-ignored") == 2
+        assert loss_lab.exists(item) == (True, True)
+
+
+class TestExactModeIsolatedAgentDispatch:
+    """隔離派發條目沒有分支名與 checkout，只能以 agent_id 對上 worktree-agent-<id>。"""
+
+    AGENT = "a1b2c3d4"
+    BRANCH = f"worktree-agent-{AGENT}"
+
+    def _setup(self, lab, agent_id=AGENT, ended=None):
+        item = lab.add(1, branch=self.BRANCH)
+        lab.dispatch({"branch_name": "worktree", "work_checkout": "", "agent_id": agent_id,
+                      "ticket_id": item["ticket"], "turn_ended_at": ended})
+        return item
+
+    def test_in_turn_stops_until_unlock(self, loss_lab, monkeypatch, capsys):
+        item = self._setup(loss_lab)
+        assert _run_cli(monkeypatch, "--branch", self.BRANCH) == 1
+        assert loss_lab.exists(item) == (True, True)
+        assert "[停手] 有派發指向此 worktree" in capsys.readouterr().out
+        assert _run_cli(monkeypatch, "--branch", self.BRANCH, "--unlock") == 0
+        assert loss_lab.exists(item) == (False, False)
+
+    @pytest.mark.parametrize("kwargs", [
+        {"ended": "2026-01-01T00:00:00+00:00"}, {"agent_id": "ffff0000"}], ids=["ended", "other-agent"])
+    def test_ended_or_other_agent_is_removed(self, loss_lab, monkeypatch, capsys, kwargs):
+        item = self._setup(loss_lab, **kwargs)
+        assert _run_cli(monkeypatch, "--branch", self.BRANCH) == 0
+        assert loss_lab.exists(item) == (False, False)
+
+
+class TestExactModeDispatch:
+    @pytest.mark.parametrize("extra", [[], ["--force"]])
+    def test_same_ticket_in_turn_stops_until_unlock(self, loss_lab, monkeypatch, capsys, extra):
+        item = loss_lab.add(1)
+        loss_lab.dispatch({"ticket_id": item["ticket"], "turn_ended_at": None})
+        assert _run_cli(monkeypatch, item["ticket"], *extra) == 1
+        assert loss_lab.exists(item) == (True, True)
+        assert "[停手] 有派發指向此 worktree" in capsys.readouterr().out
+        assert _run_cli(monkeypatch, item["ticket"], "--unlock", *extra) == 0
+        assert loss_lab.exists(item) == (False, False)

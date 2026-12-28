@@ -131,6 +131,7 @@ class TestProcessWorktreeBranchDeletion:
         monkeypatch.setattr(hook, "is_recent", lambda d, now, **k: False)
         monkeypatch.setattr(hook, "check_pid_alive", lambda pid: (False, ""))
         monkeypatch.setattr(hook, "is_worktree_dirty", lambda p: False)
+        monkeypatch.setattr(hook, "check_losses", lambda r, w: (None, []))
         monkeypatch.setattr(hook, "get_worktree_branch", lambda r, p: "worktree-agent-abc")
         monkeypatch.setattr(hook, "remove_worktree", lambda r, p, n, lg: True)
         monkeypatch.setattr(hook, "delete_branch_if_merged", lambda r, b, n, lg: True)

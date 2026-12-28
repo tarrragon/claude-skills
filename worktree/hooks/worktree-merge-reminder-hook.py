@@ -11,6 +11,13 @@ Worktree Merge Reminder Hook - PostToolUse (Bash)
 2. 已合併（ahead=0，含 user worktree）→ 推送 cleanup reminder（PC-149 新增）
    - dirty worktree 額外提示先處理變更
 
+為何需要: 票完成後 worktree 未合併，交付物停在分支上；合併後不清理則累積殘留目錄。
+來源: PC-039（未合併提醒）、PC-149（合併後清理提醒）
+對應規則: .claude/pm-rules/worktree-operations.md〈Worktree 狀態檢查觸發點（強制，來源 PC-039）〉；.claude/pm-rules/ticket-lifecycle.md〈Complete 後 cleanup checklist（PC-149）〉
+
+只逐一列出與本次結案的票有關者（分支名或提交標題含該票號或其子票號），
+其餘只印件數與查詢命令。
+
 Hook 類型：PostToolUse
 匹配工具：Bash
 退出碼：0 = 通過（stdout 警告顯示給用戶），2 = 阻擋（stderr 回饋給 Claude）
@@ -35,7 +42,8 @@ from lib import (
     FileStatus,
 )
 from lib.git_utils import GitStatusError, get_uncommitted_files_strict
-from lib.ticket_command_parse import has_complete_command
+from lib.ticket_command_parse import find_complete_invocations, has_complete_command
+from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
 from lib.reserved_branch import find_reservation, format_reserved_lines
 from lib.bash_tool_response import (
     FAILURE_EVENT_NAME, is_failure_event, auto_commit_failure_as_success,
@@ -282,6 +290,53 @@ def is_ticket_complete_command(input_data: dict) -> bool:
     return has_complete_command(command) is True
 
 
+def completed_ticket_ids(command: str) -> List[str]:
+    """命令中結案的票號（保序去重）；--wave、變數等看不出票號時回空清單。"""
+    ids: List[str] = []
+    for _verb, args in find_complete_invocations(command) or []:
+        for token in args:
+            ids += [part for part in token.split(",") if SEARCH_WITH_SUFFIX_RE.fullmatch(part)]
+    return list(dict.fromkeys(ids))
+
+
+def is_related_to_tickets(branch: str, subjects: List[str], ticket_ids: List[str]) -> bool:
+    """分支名或提交標題是否含本次結案的票號或其子票號。"""
+    found = {
+        match.group(0)
+        for text in [branch, *subjects]
+        for match in SEARCH_WITH_SUFFIX_RE.finditer(text)
+    }
+    return any(f == t or f.startswith(t + ".") for f in found for t in ticket_ids)
+
+
+def get_tip_subject(branch: str, logger) -> str:
+    """分支最新一筆提交的標題；讀取失敗回空字串（該分支改計入件數）。"""
+    try:
+        result = subprocess.run(
+            ["git", "log", "-1", "--format=%s", branch],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10
+        )
+    except (subprocess.TimeoutExpired, FileNotFoundError) as exc:
+        logger.warning("讀取 %s 最新提交標題失敗: %s", branch, exc)
+        return ""
+    if result.returncode != 0:
+        logger.warning("讀取 %s 最新提交標題非零退出碼: %d", branch, result.returncode)
+        return ""
+    return result.stdout.strip()
+
+
+def split_related(items: list, is_related) -> Tuple[list, int]:
+    """切出有關的項目，回傳 (有關的項目, 其餘件數)。"""
+    related = [item for item in items if is_related(item)]
+    return related, len(items) - len(related)
+
+
+def format_others_line(counts: dict) -> str:
+    """其餘 worktree 的件數行；全部為 0 時回空字串。"""
+    shown = "、".join(f"{label} {count}" for label, count in counts.items() if count)
+    return f"另有與本次結案無關的 worktree：{shown}。查詢：/worktree status" if shown else ""
+
+
 def main() -> int:
     """Hook 主邏輯。"""
     logger = setup_hook_logging("worktree-merge-reminder")
@@ -336,6 +391,21 @@ def main() -> int:
     if not unmerged and not merged and not in_progress and not reserved:
         logger.info("所有 worktree 已合併且無需清理")
         return 0
+
+    ticket_ids = completed_ticket_ids(input_data.get("tool_input", {}).get("command", ""))
+    others = {}
+    unmerged, others["未合併"] = split_related(
+        unmerged, lambda item: is_related_to_tickets(item[1], item[2], ticket_ids))
+    merged, others["可清理"] = split_related(
+        merged, lambda item: is_related_to_tickets(
+            item[1], [get_tip_subject(item[1], logger)], ticket_ids))
+    # 進行中者可能沒有自己的提交，最新提交屬於 main，只看分支名
+    in_progress, others["進行中"] = split_related(
+        in_progress, lambda item: is_related_to_tickets(item[1], [], ticket_ids))
+    related_reserved, others["保留"] = split_related(
+        list(reserved.items()), lambda item: is_related_to_tickets(item[0], [], ticket_ids))
+    reserved = dict(related_reserved)
+    logger.info("結案票 %s，無關的 worktree 件數 %s", ticket_ids, others)
 
     lines: List[str] = []
 
@@ -439,6 +509,10 @@ def main() -> int:
                 lines.append(f"  建議: {cleanup_command(branch, logger)}")
             lines.append("")
         lines.append("PC-149: ticket 完成後 worktree 殘留會累積 disk 與視圖污染。")
+
+    others_line = format_others_line(others)
+    if others_line:
+        lines.append(others_line)
 
     message = "\n".join(lines)
     output = {

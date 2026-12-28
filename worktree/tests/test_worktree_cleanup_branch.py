@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "scripts"))
 import cleanup_command  # noqa: E402
 import worktree_manager  # noqa: E402
 from cleanup_command import cmd_cleanup  # noqa: E402
+from ignored_loss import RemovalFindings  # noqa: E402
 from worktree_manager import main  # noqa: E402
 
 AGENT_BRANCH = "worktree-agent-a1b2c3d4"
@@ -44,6 +45,9 @@ def env(monkeypatch):
         return True, "ok"
 
     monkeypatch.setattr("cleanup_command._cleanup_execute", fake_execute)
+    # 假路徑沒有實體 worktree：略過被忽略檔與派發紀錄檢查
+    monkeypatch.setattr("cleanup_command._find_losses", lambda path: RemovalFindings([], []))
+    monkeypatch.setattr("cleanup_command._dispatch_not_removable_reason", lambda *args: None)
     monkeypatch.setattr(
         "cleanup_command.not_removable_reasons",
         lambda wt: ["分支沒有對應票號"] if wt["branch"] == AGENT_BRANCH else [])

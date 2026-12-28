@@ -2,6 +2,22 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.14.0（2026-12-28）— 本版變更：
+
+- **hook 檔頭補上動機、來源與依據規則**：27 支 hook 的模組 docstring 各加三行（為何需要、來源、對應規則或無規則依據），規則改動時可由檔頭反查要連動的 hook。只改說明文字，行為不變。
+- **框架不進版控時，worktree 帶入框架檔**：`worktree create` 把主 checkout 的框架檔複製進新 worktree 並留下複製紀錄。清理與 `git worktree remove` 前，改過或新增的框架檔列為會遺失而停下（收緊）；確定不要時加 `--discard-ignored`。平台在代理人結束時自動移除的 worktree 不經這項檢查。
+- **清理 worktree 前先看會不會刪掉無法還原的檔**：`.env`、憑證、`settings.local.json`、`.claude/plans` 等被忽略的檔若主 checkout 沒有相同內容，`ticket track complete` 的自動清理與 `worktree cleanup` 都不再移除該 worktree，並列出檔名（收緊）。確定不要時以 `worktree cleanup <票號> --discard-ignored` 清除。`scratch/` 照舊刪除，但會列出檔名與數量（其下 `build`、`node_modules` 等目錄以目錄名列為一項）。限制：檢查在移除之前做一次，檢查之後才出現的檔，以及清單以外的被忽略檔，仍會一起刪除。
+- **`worktree cleanup <票號>` 會看派發紀錄**：同票代理人回合未結束時停手，`--unlock` 才略過（收緊）。`worktree cleanup --branch worktree-agent-<id>` 對該隔離代理人回合未結束時同樣停手。
+- **兩支 hook 移除 worktree 前同樣檢查無法還原的檔**：SessionStart 的殭屍清理遇到 `.env` 等檔會保留 worktree 並在摘要列出；手動 `git worktree remove` 會被擋下，確定不要時改用 `worktree cleanup --branch <分支> --discard-ignored`（收緊）。
+- **狀態列不再依賴 `python3`**：`settings.json` 的 `statusLine` 改經 `uv` 取得解譯器。Windows 的 `python3` 是 Microsoft Store 替身時，先前整條狀態列（含使用者自己的全域狀態列）都是空的。
+- **Windows 相容修正**：清理 `index.lock` 的 hook 在沒有 `os.getloadavg` 的平台不再遺失佐證紀錄（鎖檔先前就照常清理）；`orphan-test-procs.py` 在 Windows 直接說明不支援；命令逾時而且強制終止也失敗時，不再無限等待。
+- **新增平台相容測試**：框架產品碼新增直接使用 Windows 沒有的介面（例如 `os.killpg`、`os.O_NOFOLLOW`、`fcntl`）而沒有平台分支時，測試會失敗。
+- **合併閘門擋下沒有提交的套件宣告**（tarrragon/claude#220）：`.claude/project-integration/merge-gate.yaml` 在主 checkout 的磁碟上、主 checkout 的 HEAD 卻沒有它（被忽略、未追蹤，或已暫存未提交）時，`worktree merge` 不執行任何套件並拒絕合併，只改文件的合併也一樣。處置：在合併目標分支（通常是 main）提交宣告檔後重送（`git add -f` 後 `git commit`；被 `.gitignore` 忽略時不必先移除規則）。只提交在其他分支時，閘門讀不到宣告，不會跑其中的套件。
+- **worktree 提醒只列有關的分支**：結案後的合併與清理提醒只逐一列出分支名或提交標題含該票號（或其子票號）的 worktree，其餘印一行件數與 `/worktree status`；`git push`、`git merge`、`git cherry-pick` 前的檢查只在命令寫到的分支未合併，或相關 worktree 有未提交變更時輸出。
+- **隔離派發不再誤報「主倉庫 HEAD 未指向預期的合併目標分支」**：改看命令實際作用的工作區，作用在 linked worktree 或其他 repo 時不檢查；主倉庫 HEAD 不在 main 時照舊警告。
+- **合併閘門在套件記為未執行時，同一次合併的重試可沿用綠燈**：先前只要定期全套件把套件記為未執行，重試就重跑全套件，耗時超過豁免重試的牆鐘上限而中止。現在同一次合併內該套件已綠燈（子集或全套件）、main 只被豁免路徑推進、且強制重跑的原因只有未執行時沿用該結果。代價：未執行期間可能多合入一筆只跑過子集的改動，由下一輪定期全套件補驗。
+- **修正批次合併可能把沒測過的組合寫入 main**：整批綠燈後寫入被豁免路徑搶先，重試前有成員離場時，先前會把剩下的成員直接寫入而不重新檢查，剩下的組合沒有測過。現在成員與順序都與上次全綠的相同才沿用，否則重新檢查。
+
 **Version**: 1.13.3（2026-12-26）— 本版變更：
 
 - **並行期票務提交不再輕易放棄**：HEAD 被並行推進（CAS 拒絕）時與鎖競爭分開計次，短暫等待後以新 HEAD 重建，前 3 次必做，其後在 60 秒內至多重試到第 20 次；`track commit` 也在命令內重試。無關分支的過期 ref 鎖不再使 CAS 拒絕第一次就失敗。

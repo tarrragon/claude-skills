@@ -1706,3 +1706,128 @@ class TestEnvErrorPeriodic:
         else:  # 與其他狀態欄位一致：紀錄不是物件時仍強制全套件，理由為暫停狀態不明
             assert "暫停狀態不明" in text
             assert f"{mg.PERIODIC_STATE_FILE} 的 env_errors.skill:foo 不是物件" in text
+
+
+# ---------- 只因未執行而強制重跑時，沿用同一次合併內的綠燈（4.0.0-W1-986） ----------
+
+_NOT_EXECUTED = {"not_executed": {"skill:foo": {"head": "h", "at": "2026-12-27T21:11:00"}}}
+_OTHER_FORCED = {
+    "blocked": {"blocked": {"skill:foo": {"culprit": None, "red_head": "h"}}},
+    "undetermined": {"undetermined": {"skill:foo": {"count": 1, "since": "x"}}},
+    "env_errors": {"env_errors": {"skill:foo": {"head": "h", "at": "x", "detail": "d"}}},
+}
+_FOO_SUBSET = ".claude/skills/foo/tests/test_foo.py"
+
+
+class TestReuseWhenOnlyNotExecuted:
+    """第一次嘗試綠燈後 main 被推進使 update-ref 失敗；推進前寫入狀態檔，看第二次嘗試是否重跑。"""
+
+    def merge(self, repo, states, advances=("docs/work-logs/v1/tickets/1.0.0-W1-001.md",),
+              before=None, spy_record=None):
+        """states[i]／advances[i]：第 i+1 次嘗試的檢查結束後寫入的狀態與推進 main 的路徑。"""
+        baseline(repo)
+        ps = periodic(repo)
+        if before is not None:
+            self.patch_state(repo, before)
+        if spy_record is not None:
+            ps.record_green = lambda *a: spy_record.append(a)
+        runner = FakeRunner()
+        argvs = []
+
+        def run(argv, cwd):
+            if "pytest" in argv:
+                argvs.append(" ".join(argv))
+            return runner(argv, cwd)
+
+        make_branch(repo, "feat", ".claude/skills/foo/mod.py", "Y = 3\n")
+        gate = mg.MergeGate(str(repo), run, periodic=ps, test_selector=lambda *_a: [_FOO_SUBSET])
+        checked = []
+
+        def check(commit, ref, old, attempt):
+            result = gate(commit, ref, old, attempt)
+            index = len(checked)
+            checked.append(commit)
+            if index < len(advances):
+                if index < len(states):
+                    self.patch_state(repo, states[index])
+                path = advances[index]
+                write(repo, path, f"{index}\n")
+                git(repo, "add", path)
+                git(repo, "commit", "-q", "-m", f"advance {index}")
+            return result
+
+        # 不給 exempt_paths：merge_cas 單票路徑遇豁免推進會自行略過檢查，這裡要量的是閘門的第二次檢查
+        out = wm.merge_branch_cas("feat", repo=str(repo), pre_merge_check=check)
+        assert out.ok, out.error
+        return gate, argvs, checked
+
+    @staticmethod
+    def patch_state(repo, patch):
+        if isinstance(patch, str):
+            (repo / mg.PERIODIC_STATE_FILE).write_text(patch)
+            return
+        state = read_state(repo)
+        state.update(patch)
+        _write_state(repo, state)
+
+    @staticmethod
+    def is_subset(argv):
+        return "test_foo.py" in argv
+
+    def test_subset_green_is_reused(self, repo, capsys):
+        records = []
+        _gate, argvs, checked = self.merge(repo, [_NOT_EXECUTED], spy_record=records)
+        assert len(checked) == 2
+        assert len(argvs) == 1 and self.is_subset(argvs[0])
+        line = f"沿用 {checked[0][:12]} 的驗證結果（子集；套件未執行中，main 只被豁免路徑推進）"
+        assert line in capsys.readouterr().out and line in log_text(repo)
+        assert records == []
+        assert read_state(repo)["not_executed"] == _NOT_EXECUTED["not_executed"]
+
+    def test_consecutive_reuse_keeps_scope_and_advances_commit(self, repo, capsys):
+        advances = ("docs/work-logs/v1/tickets/a.md", "docs/work-logs/v1/tickets/b.md")
+        gate, argvs, checked = self.merge(repo, [_NOT_EXECUTED], advances=advances)
+        assert len(checked) == 3 and len(argvs) == 1
+        assert f"沿用 {checked[1][:12]} 的驗證結果（子集；" in capsys.readouterr().out
+        assert gate.verified_suites["skill:foo"] == checked[2]
+
+    def test_first_attempt_runs_full_then_full_green_is_reused(self, repo, capsys):
+        _gate, argvs, checked = self.merge(repo, [], before=_NOT_EXECUTED)
+        assert len(checked) == 2 and len(argvs) == 1 and not self.is_subset(argvs[0])
+        assert f"沿用 {checked[0][:12]} 的驗證結果（全套件；" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("name", sorted(_OTHER_FORCED))
+    @pytest.mark.parametrize("with_not_executed", [False, True])
+    def test_other_forced_reasons_rerun(self, repo, name, with_not_executed):
+        patch = dict(_OTHER_FORCED[name], **(_NOT_EXECUTED if with_not_executed else {}))
+        _gate, argvs, _checked = self.merge(repo, [patch])
+        assert len(argvs) == 2 and not self.is_subset(argvs[1])
+
+    @pytest.mark.parametrize("patch", [
+        "{broken",
+        {"not_executed": {"skill:foo": "壞"}},
+        dict(_NOT_EXECUTED, undetermined={"skill:foo": "壞"}),
+        dict(_NOT_EXECUTED, env_errors={"skill:foo": "壞"}),
+        dict(_NOT_EXECUTED, blocked={"skill:foo": "壞"}),
+    ], ids=["unreadable", "bad-not_executed", "bad-undetermined", "bad-env_errors", "bad-blocked"])
+    def test_unknown_state_reruns(self, repo, patch):
+        _gate, argvs, _checked = self.merge(repo, [patch])
+        assert len(argvs) == 2 and not self.is_subset(argvs[1])
+
+    def test_unreadable_diff_reruns_full(self, repo, monkeypatch):
+        """算不出驗證 commit 到新 commit 的差異（git 失敗）時重跑。"""
+        real = mg.changed_paths_between
+
+        def fail_from_merge_commit(path, old, new):
+            is_merge = len(git(repo, "rev-list", "--parents", "-n", "1", old).split()) == 3
+            return None if is_merge else real(path, old, new)
+
+        monkeypatch.setattr(mg, "changed_paths_between", fail_from_merge_commit)
+        _gate, argvs, _checked = self.merge(repo, [_NOT_EXECUTED])
+        assert len(argvs) == 2 and not self.is_subset(argvs[1])
+
+    @pytest.mark.parametrize("path", ["lib/other.txt", ".claude/skills/foo/more.py"])
+    def test_non_exempt_advance_reruns_full(self, repo, path):
+        """lib/other.txt 不觸及 skill:foo：一般沿用會成立，未執行中的沿用不成立。"""
+        _gate, argvs, _checked = self.merge(repo, [_NOT_EXECUTED], advances=(path,))
+        assert len(argvs) == 2 and not self.is_subset(argvs[1])

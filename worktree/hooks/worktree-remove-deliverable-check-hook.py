@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S uv run --quiet --script
 # /// script
 # requires-python = ">=3.9"
 # dependencies = []
@@ -46,6 +46,7 @@ from lib import (
     read_json_from_stdin,
     run_git,
     get_worktree_list,
+    get_main_checkout_root,
 )
 
 
@@ -385,11 +386,60 @@ def _guard_c(
     return _format_dirty_block_message(path, branch, dirty_lines, logger)
 
 
+LOSS_SCAN_TIMEOUT_SECONDS = 15  # 分派清單給本 hook 30 秒，前兩道檢查另需時間
+
+LOSS_BLOCK_MESSAGE = """[Guard D] 移除會一併刪除無法還原的檔，禁止 remove
+
+worktree: {path}
+{detail}
+
+git 不會提示這些檔，刪除後無法還原。
+
+處置（擇一）：
+  1. 要留的檔先移到 worktree 以外，再重試。
+  2. 確定不要：{command}"""
+
+LOSS_UNKNOWN_MESSAGE = """[Guard D] 讀不到 worktree 內被忽略的檔，禁止 remove
+
+worktree: {path}
+原因: {reason}
+
+無法確認會不會刪掉 .env 這類無法還原的檔。排除原因後重試。"""
+
+
+def _guard_d(
+    path: str, branch: Optional[str], logger, repo_dir: Optional[str] = None
+) -> Optional[str]:
+    """Guard D：被忽略且無法還原的檔、改過的框架檔。只有 scratch/ 自用檔時放行；匯入失敗、讀不到、逾時都阻擋。"""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+        from ignored_loss import removal_findings
+        worktree = os.path.abspath(path)
+        main_root = get_main_checkout_root(Path(worktree))
+        findings = removal_findings(worktree, str(main_root or worktree), timeout=LOSS_SCAN_TIMEOUT_SECONDS)
+    except Exception as exc:
+        logger.error("Guard D 無法判定，阻擋 remove：%s", exc, exc_info=True)
+        return LOSS_UNKNOWN_MESSAGE.format(path=path, reason="{}: {}".format(type(exc).__name__, exc))
+    if not findings.blockers:
+        logger.info("worktree %s 無不可還原的被忽略檔，Guard D 放行（scratch/ %d 個）", path, len(findings.disposable))
+        return None
+    lost = [name for item in findings.blockers for name in item.files]
+    summary = "、".join("{} {}".format(len(item.files), item.label) for item in findings.blockers)
+    logger.warning("阻擋 remove：worktree %s 有 %d 個無法還原的被忽略檔（%s）", path, len(lost), summary)
+    command = ("worktree cleanup --branch {} --discard-ignored".format(shlex.quote(branch)) if branch
+               else "此 worktree 沒有分支，刪掉上列檔案後重試")
+    detail = "\n".join(
+        "{} {}：\n{}".format(len(item.files), item.label, "\n".join("  - " + n for n in item.files))
+        for item in findings.blockers)
+    return LOSS_BLOCK_MESSAGE.format(path=path, detail=detail, command=command)
+
+
 # 表驅動 Guard 清單：新增 Guard 只需在此 tuple 加一個元素，不需在 main() 加分支。
 # 每個 guard 簽章一致：(path, branch, logger, repo_dir) -> Optional[str]（阻擋訊息或 None）。
 GUARDS: Tuple[Callable[..., Optional[str]], ...] = (
     _guard_a,
     _guard_c,
+    _guard_d,
 )
 
 

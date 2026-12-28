@@ -540,7 +540,7 @@ class _BatchRun:
         self.free_pending = False
         self.moved_by_exempt = False
         self.reuse_green = False
-        self.green_ids: set = set()  # 整鏈綠燈時的各票 id；僅豁免推進的重試可沿用
+        self.green_units: list = []  # 整鏈綠燈時的成員（依序）；僅豁免推進且成員與順序相同的重試可沿用
         self.pending = list(units)
         self.leader = units[0]
         self.repo, self.ref, self.check, self.hooks = repo, f"refs/heads/{base}", check, hooks
@@ -559,7 +559,7 @@ class _BatchRun:
         self.reuse_green = self.free_pending  # 上一次失敗僅因豁免路徑推進：沿用整鏈綠燈，不重跑檢查
         if not self.free_pending:  # 上一次失敗僅因豁免路徑推進者不計入 max_retries
             self.charged += 1
-            self.green_ids = set()
+            self.green_units = []
         self.free_pending = False
         if self.max_retries is not None and self.charged > self.max_retries + 1:
             self.box["cause"] = CAUSE_CAS_EXHAUSTED
@@ -641,11 +641,11 @@ class _BatchRun:
     def _settle(self, units: list, commits: list) -> str:
         """測鏈尾；紅燈則前綴對半，回 next／retry。"""
         lo, hi = 0, len(units)
-        if self.reuse_green and all(id(u) in self.green_ids for u in units):
+        if self.reuse_green and units == self.green_units:  # 有成員離場即是沒測過的組合，須重新檢查
             return self._write(units, commits, lo, hi)
         red = self._check(commits, hi, lo)
         if red.kind == KIND_GREEN:
-            self.green_ids = {id(u) for u in units}
+            self.green_units = list(units)
             return self._write(units, commits, lo, hi)
         if has_no_result(red.kind):
             return self._abandon(units, lo, red)

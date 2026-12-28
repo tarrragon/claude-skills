@@ -31,6 +31,7 @@ try:
         MACOS_XCCONFIG_TEMPLATES,
     )
     from .messages import MergeMessages, CleanupMessages, CommonMessages, CreateMessages
+    from .framework_copy import FrameworkCompareUnavailable, copy_framework
     from .merge_cas import (
         CheckResult, MergeOutcome, PreMergeCheck, _git_out, _verify_three_planes, merge_branch_cas,
         precheck_merge_conflict, resolve_main_checkout_root,
@@ -53,6 +54,7 @@ except ImportError:
         MACOS_XCCONFIG_TEMPLATES,
     )
     from messages import MergeMessages, CleanupMessages, CommonMessages, CreateMessages
+    from framework_copy import FrameworkCompareUnavailable, copy_framework
     from merge_cas import (
         CheckResult, MergeOutcome, PreMergeCheck, _git_out, _verify_three_planes, merge_branch_cas,
         precheck_merge_conflict, resolve_main_checkout_root,
@@ -671,6 +673,23 @@ def _sync_macos_xcconfig(worktree_path: str) -> None:
         print(CreateMessages.MACOS_PODS_HINT.format(worktree_path=worktree_path))
 
 
+def _copy_framework_into(worktree_path: str) -> None:
+    """框架檔不進版控的專案：把主 checkout 的框架檔帶進新 worktree。
+
+    失敗只警告並保留 worktree：框架 CLI 會改用主 checkout 的框架。
+
+    Args:
+        worktree_path: 新建 worktree 的路徑
+    """
+    try:
+        count = copy_framework(_main_root(), worktree_path)
+    except (FrameworkCompareUnavailable, OSError) as exc:
+        print(CreateMessages.FRAMEWORK_COPY_FAILED.format(reason=exc))
+        return
+    if count is not None:
+        print(CreateMessages.FRAMEWORK_COPIED.format(count=count))
+
+
 def _report_dependency_merge_failure(branch: str, worktree_path: str, error: str) -> None:
     """依賴分支合併失敗：列衝突檔或未完成狀態、中止命令與殘留鎖檔。"""
     print(f"  {CreateMessages.DEPENDENCY_MERGE_FAILED.format(branch=branch)}")
@@ -839,6 +858,7 @@ def _cmd_create_validate_and_execute(
 
     # 補齊 gitignored 的 macOS 建置前置檔案（xcconfig）
     _sync_macos_xcconfig(worktree_path)
+    _copy_framework_into(worktree_path)
 
     # 確定性同步 main（issue #77 決議 A）：衝突時中止，不疊加後續合併
     if not _merge_main_baseline(worktree_path, base):
@@ -1742,6 +1762,7 @@ _CLEANUP_REEXPORTS = frozenset({
     "_cleanup_check_level2",
     "_cleanup_check_level2_and_3",
     "_cleanup_check_level3",
+    "_cleanup_check_losses",
     "_cleanup_classify_worktrees",
     "_cleanup_execute",
     "_cleanup_execute_and_report",
@@ -1758,6 +1779,8 @@ _CLEANUP_REEXPORTS = frozenset({
     "_delete_branch",
     "_dispatch_not_removable_reason",
     "_dispatch_points_to",
+    "_disposable_notice",
+    "_find_losses",
     "_gate_category",
     "_inspect_lock",
     "_is_branch_merged_to_base",
@@ -1766,12 +1789,12 @@ _CLEANUP_REEXPORTS = frozenset({
     "_lock_holder_alive",
     "_lock_not_removable_reason",
     "_lock_pid",
+    "_loss_report",
     "_main_checkout_not_removable_reason",
     "_parent_pid",
     "_parse_worktree_lock",
     "_print_merged_plan",
     "_recovery_unmet_conditions",
-    "_scratch_files",
     "_ticket_not_removable_reason",
     "_timed_git_remove",
     "_tree_not_removable_reason",
@@ -1799,6 +1822,9 @@ def __getattr__(name: str):
 
 def _dispatch_cleanup(args) -> int:
     """cleanup 子命令的參數互斥檢查與分派；新旗標的互斥違反以 2 結束。"""
+    if args.discard_ignored and (args.merged or args.if_removable or not (args.ticket_id or args.branch)):
+        print(CleanupMessages.DISCARD_NEEDS_TARGET)
+        return 2
     if args.merged:
         if args.ticket_id or args.branch or args.force or args.unlock or args.if_removable:
             print(CleanupMessages.MERGED_EXCLUSIVE)
@@ -1813,7 +1839,8 @@ def _dispatch_cleanup(args) -> int:
         print("[錯誤] cleanup 的 <ticket-id> 與 --branch 擇一，不可同時指定")
         return 1
     return _load_cleanup_command().cmd_cleanup(
-        args.ticket_id, force=args.force, branch=args.branch, unlock=args.unlock
+        args.ticket_id, force=args.force, branch=args.branch, unlock=args.unlock,
+        discard_ignored=args.discard_ignored,
     )
 
 
@@ -1918,7 +1945,7 @@ def main():
     cleanup_parser.add_argument(
         "--unlock",
         action="store_true",
-        help="worktree 被鎖時解鎖後再移除（預設遇鎖停手；鎖可能屬仍在使用的代理人）"
+        help="已確認沒有代理人在用：略過派發紀錄檢查，被鎖時解鎖後再移除"
     )
     cleanup_parser.add_argument(
         "--merged",
@@ -1929,6 +1956,11 @@ def main():
         "--if-removable",
         action="store_true",
         help="指定票號：可清就清，不可清印理由並以 0 結束"
+    )
+    cleanup_parser.add_argument(
+        "--discard-ignored",
+        action="store_true",
+        help="精確模式：確定不要 .env 等被忽略且無法還原的檔，一併刪除"
     )
 
     args = parser.parse_args()
