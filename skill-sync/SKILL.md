@@ -2,7 +2,7 @@
 name: skill-sync
 description: 'Sync Claude Code skills between local .claude/skills/ and a remote skills repository. Use for: pulling skills from remote, pushing local skills to remote, listing available remote skills.'
 metadata:
-  version: 1.30.3
+  version: 1.30.4
 ---
 
 # skill-sync
@@ -58,7 +58,7 @@ How direction is resolved from the recorded sync base (three points instead of t
 
 ## Report categories and non-interactive use
 
-`skill-sync pull` (no name) sorts every installed skill into one of these groups. The handling column is the default; a project can narrow it (for example, a project that keeps some skills deliberately unpublished).
+`skill-sync pull` (no name) sorts every installed skill into one of these groups, and lists skills that exist only in the remote under `[NOT INSTALLED]`. The handling column is the default; a project can narrow it (for example, a project that keeps some skills deliberately unpublished).
 
 | Group | Meaning | Default handling |
 |---|---|---|
@@ -71,6 +71,7 @@ How direction is resolved from the recorded sync base (three points instead of t
 | `[SHOULD PUSH --PRUNE]` | the remote only differs by files deleted locally on purpose | push with `--prune`; pulling would restore the deleted files |
 | `[CONFLICT]` | both sides moved since the last sync | compare section by section, merge, then push the merged copy |
 | `[DIVERGED]` | content differs and there is no sync base to tell direction | compare both sides' history (`git log` of the remote clone for that path vs. the local repo) to decide which is newer, then pull or push |
+| `[NOT INSTALLED]` | the remote has this skill and this project does not; one line listing the names | nothing unless you want it; install with `skill-sync pull <name>` |
 | up to date | content hashes match | nothing |
 
 When a `push <name>` preview prints a `[WARNING]`, do not apply it. What each one means and the default handling:

@@ -1532,6 +1532,66 @@ def test_cmd_pull_all_groups_diverged_entries_by_direction(monkeypatch, capsys):
     assert "skill-sync pull d" in out and "skill-sync push d" in out
 
 
+@pytest.mark.parametrize("diverged", [False, True], ids=["all-up-to-date", "diverged"])
+def test_cmd_pull_all_lists_remote_only_skills(tmp_path, monkeypatch, capsys, diverged):
+    """遠端有而本地沒有的 skill 列成一行；沒有多出時其餘輸出全等（對照）。"""
+    import skill_sync.cli as cli_module
+
+    skill_dir = _write_skill(tmp_path, "demo-skill", "1.0.0", "body")
+    local_hash = compute_content_hash(skill_dir)
+    _write_sync_base(skill_dir, local_hash)
+    monkeypatch.setattr(cli_module, "get_skills_dir", lambda: tmp_path)
+    base = {"demo-skill": {"hash": "1" * 64 if diverged else local_hash, "version": "1.0.0"}}
+    extra = {name: {"hash": "2" * 64, "version": "1.0.0"} for name in ("zeta", "alpha")}
+
+    _stub_manifest(monkeypatch, base)
+    cmd_pull_all(argparse.Namespace())
+    without_extra = capsys.readouterr().out
+
+    _stub_manifest(monkeypatch, {**base, **extra})
+    cmd_pull_all(argparse.Namespace())
+    with_extra = capsys.readouterr().out
+
+    line = (
+        "\n[NOT INSTALLED] 2 skill(s) exist in the remote but not here "
+        "(install with 'skill-sync pull <name>'): alpha, zeta\n"
+    )
+    assert line in with_extra
+    assert "[NOT INSTALLED]" not in without_extra
+    assert with_extra.replace(line, "") == without_extra
+
+
+def test_not_installed_skips_excluded_and_does_not_count_as_local(tmp_path, monkeypatch):
+    skill_dir = _write_skill(tmp_path, "forked-skill", "1.0.0", "body")
+    (skill_dir / ".skill-sync-override").write_text("fork\n")
+    entry = {"hash": "0" * 64, "version": "1.0.0"}
+    _stub_manifest(
+        monkeypatch,
+        {"forked-skill": entry, "private-skill": entry, "other-skill": entry},
+    )
+
+    status = sync_status_report(tmp_path, excluded_skills=["private-skill"])
+
+    assert status.not_installed == ["other-skill"]
+    assert status.local_count == 1
+
+
+def test_cmd_pull_all_unreadable_remote_is_not_reported_as_none_missing(
+    tmp_path, monkeypatch, capsys
+):
+    import skill_sync.cli as cli_module
+
+    _write_skill(tmp_path, "demo-skill", "1.0.0", "body")
+    monkeypatch.setattr(cli_module, "get_skills_dir", lambda: tmp_path)
+    _stub_manifest(monkeypatch, ["not", "a", "mapping"])
+
+    cmd_pull_all(argparse.Namespace())
+
+    out = capsys.readouterr().out
+    assert "Failed to read remote versions.json: ValueError" in out
+    assert "[NOT INSTALLED]" not in out
+
+
 def test_push_parser_accepts_prune_flag():
     """--prune 必須是 push 的合法旗標，且預設關閉（安全預設不因新增旗標改變）。"""
     parser = build_parser()
@@ -1589,6 +1649,7 @@ def test_public_contract_names_exist_for_consumers(tmp_path, monkeypatch):
         "excluded_by_policy",
         "skipped_no_hash",
         "skipped_remote_missing",
+        "not_installed",
     )
     assert DivergedSkill._fields == (
         "name",

@@ -180,6 +180,7 @@ class SyncStatus(NamedTuple):
     excluded_by_policy: list[str]
     skipped_no_hash: list[str]
     skipped_remote_missing: list[str]
+    not_installed: list[str] = []  # remote only; not part of local_count
 
     @property
     def local_count(self) -> int:
@@ -2498,6 +2499,7 @@ def sync_status_report(
         excluded_by_policy=excluded_by_policy,
         skipped_no_hash=skipped_no_hash,
         skipped_remote_missing=skipped_remote_missing,
+        not_installed=sorted(set(remote_manifest) - set(local_manifest) - set(excluded_skills)),
     )
 
 
@@ -2588,6 +2590,10 @@ def cmd_pull_all(args: argparse.Namespace) -> None:
               f"then 'skill-sync push <name>' or document why not):")
         for name in status.skipped_remote_missing:
             print(f"  {name}")
+
+    if status.not_installed:
+        print(f"\n[NOT INSTALLED] {len(status.not_installed)} skill(s) exist in the remote but not here "
+              f"(install with 'skill-sync pull <name>'): {', '.join(status.not_installed)}")
 
     if not status.diverged:
         print(f"\nAll {len(status.up_to_date)} checked skill(s) are up to date.")
