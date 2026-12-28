@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 3.2.3（2026-12-28）— 本版變更：
+
+- **hook 檔頭補上動機、來源與依據規則**：27 支 hook 的模組 docstring 各加三行（為何需要、來源、對應規則或無規則依據），規則改動時可由檔頭反查要連動的 hook。只改說明文字，行為不變。
+
 **Version**: 3.2.2（2026-12-26）— 本版變更：
 
 - **殘留檢查不再於 Windows 送出 Ctrl+C**：`start` 的殘留檢查查詢合併閘門快照的建立程序是否存活時，改用 `lib/slot_gate.py` 的查詢，不再呼叫 `os.kill(pid, 0)`（Windows 上等於 `CTRL_C_EVENT`）。POSIX 結果不變。`slot_gate` 載入不了時建立程序一律視為存活，快照不列為可清理，stderr 印一行原因。Windows 效果只以模擬驗證，實機未驗證。

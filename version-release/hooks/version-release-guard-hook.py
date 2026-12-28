@@ -8,6 +8,10 @@ Version Release Guard Hook
 
 Purpose: 攔截版本推進相關的 git commit，確保透過正式版本發布流程執行
 
+為何需要: 版本推進的提交若繞過 version-release，版本檔、CHANGELOG 與 tag 可能不一致，而提交當下沒有任何提醒。
+來源: 不明，由行為反推
+無規則依據: 版本推進的提交若繞過 version-release，容易漏更新版本檔、CHANGELOG 或 tag，所以在提交當下提醒；相關流程見 .claude/skills/version-release/SKILL.md〈三步驟發布流程〉
+
 Trigger: PreToolUse (Bash git commit)
 Detection: 只看實際執行的 git commit 呼叫的引數（含引數內命令替換的 heredoc 正文、
 `-F -` 提交自身的 heredoc 正文），
