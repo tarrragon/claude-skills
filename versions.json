@@ -172,8 +172,8 @@
     "version": "2.6.0"
   },
   "linux-install-debug": {
-    "hash": "dfe9f4afad340cee35501c9163459fd8a22f7c5de399ae8b29e3d75b2278e124",
-    "version": "1.21.0"
+    "hash": "af8bf254979240bd158dfe2a1e246a02cc492ac2cf14df53ecc2f635088a0308",
+    "version": "1.21.1"
   },
   "lsp-first": {
     "hash": "33e08acfc1a800f11a790c54c490a0dfca0bf0652d8514f97a344a5be9c96121",
