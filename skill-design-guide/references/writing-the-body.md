@@ -26,7 +26,7 @@
 
 **本表的官方依據到哪為止（2026-09-04 查證）**：官方 best-practices **未禁止**任何額外檔案，且明文相反——「Reference files, data, or documentation don't consume context tokens until actually read」「Bundle comprehensive resources: include complete API docs, extensive examples, large datasets; no context penalty until accessed」；其示範目錄即為 `SKILL.md` 與 `FORMS.md`／`reference.md`／`examples.md` 平鋪。故本表是**本地判斷**，理由是目錄辨識成本而非 context 成本，且僅對「AI 不會讀到的檔案」成立。
 
-`CHANGELOG.md` 因此不在禁止之列：本專案的 skill 走 git 同步、有跨 consumer 版號協定（權威是 frontmatter 的 `metadata.version`，CHANGELOG 首條是必備的衍生住址，見本檔〈版號規則：發版時一次取號〉），它是該協定的載體而非給人看的附錄。本庫的 skill 一律帶著它，缺漏由 `skill-residue-check-hook.py` 在 SessionStart 掃出。
+`CHANGELOG.md` 因此不在禁止之列：本專案的 skill 走 git 同步、有跨 consumer 版號協定（權威是 frontmatter 的 `metadata.version`，CHANGELOG 首條是必備的衍生住址，見本檔〈版號規則：發版時一次取號〉），它是該協定的載體而非給人看的附錄。本庫的 skill 一律帶著它，缺漏由 `skill-residue-check-hook.py` 的檢查在框架測試掃出。
 
 ### 禁止的內容
 
