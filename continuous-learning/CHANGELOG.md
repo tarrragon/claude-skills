@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 4.4.2（2026-12-28）— 本版變更：
+
+- **Stop 提示不再使模型多跑一回合**：`evaluate-session.py` 與 `session-experience-persistence-reminder-hook.py` 在 Stop 只記訊號、不輸出；新增的 `deferred-stop-reminder-inject-hook.py` 在下一則 prompt 併成一則（三行以內，沒有就不必回覆）。評估提示在本 session 第一次只需有寫入類動作，之後需距上次 30 分鐘以上且其間有寫入類動作。不再建立 `.claude/skills/learned/`。最後一回合之後沒有下一則 prompt 時，該次提示不會送出。
+
 **Version**: 4.4.1（2026-12-23）— 〈2. Knowledge Capture（按需）〉步驟 2 之後加一行讀者問句的路由，指向 teaching-sync 的正本（若已安裝）；走 `/error-pattern add` 者由其步驟 6c 問。三分流不變。
 
 **Version**: 4.4.0（2026-12-21）— `evaluate-session.py` 的 Stop 提示（additionalContext）加一行糾正問句：「本 session 是否被用戶糾正流程或判斷」，附 pm-quality-baseline 規則 7〈糾正條款〉路徑；未達訊息門檻時照舊不輸出。測試在 `hooks/tests/test_stop_reminder_hooks.py` 新增正向對照與未達門檻對照。
