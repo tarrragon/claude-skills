@@ -2,6 +2,10 @@
 
 新到舊。版號權威為 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `version`、`doc_system/__init__.py` 的 `__version__`，四處須相等。規則見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
 
+**Version**: 1.28.4（2026-12-28）— 本版變更：
+
+- **使用者沒有判斷依據的題目不拿去問**：`requirement-protocol` 的「visible 三問」加例外，領域專業問題能低成本改回時自行決定並說明；涉及不可逆、費用、安全、法律或個人資料時先給結論再請使用者同意。新功能需求最多先問一題使用經驗。`power-asymmetry-rules` 把「不懂該領域，你決定」視為有效委託。提案範本的〈討論記錄〉加決策來源欄（tarrragon/claude#218）。
+
 **Version**: 1.28.3（2026-12-26）— 本版變更：
 
 - **`doc uc verify` 以 git 結構判定檔案所屬 checkout**：`.claude/worktrees/` 以外的同 repo linked worktree 改用自己的 `docs/app-use-cases.md`；以 worktree 為專案根時，主 checkout 的檔案改用主 checkout 的清單。worktree 的定義檔存在而沒有任何 UC 標題時以結束碼 2 中止（原本無聲改用主 checkout 的清單）；定義檔不存在時仍用主 checkout 的清單，並在 stderr 警告。
