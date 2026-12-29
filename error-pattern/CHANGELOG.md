@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.14.4（2026-12-29）— 本版變更：
+
+- **拉取摘要不再把只差換行的 error-pattern 列為同號不同內容**（tarrragon/claude#171）：`core.autocrlf=true` 的工作區是 CRLF，暫存 clone 是 LF，比對時把全部換行為 CRLF 的本地檔轉為 LF 再比一次。清除 `.claude/.github/` 殘留時同樣把只差 CRLF 視為相同。
+
 **Version**: 1.14.3（2026-12-28）— 本版變更：
 
 - **撤除十支框架自檢的 SessionStart 註冊**（檔案保留）：九支的檢查改由框架測試執行，`hook-health-monitor` 由 `hook-liveness-summary` 與 `ticket track hook-health` 取代。下游不再於啟動時看到這些檢查（schema 漂移、sync 排除清單、error-patterns 索引、skill 禁用詞與體量與殘留、agent 定義、檔案行數與 auto-load 預算），需要時手動執行對應的 hook 檔。`skill-banned-term-scan` 的「代碼」改為只在程式碼義命中，國家代碼、控制代碼等識別代碼不再被報。下游 sync-pull 後不會補登這十支（列於 `hook-exclude-list.json`）。接手的現況測試只在框架上游執行，下游自動略過；其中檔案行數清單、SKILL 體量清單、auto-load 上限、skill 禁用詞清單、error-pattern 索引五項，上游也只在發版前執行：在 `.claude/hooks` 下 `FRAMEWORK_RELEASE_CHECK=1 uv run pytest tests/test_session_start_framework_self_checks.py`。

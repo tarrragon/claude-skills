@@ -65,10 +65,25 @@ def _discard_first(entries: list, index: int, value) -> None:
             return
 
 
+def _matching_content(content: bytes, upstream_contents: set):
+    """回傳與本地內容相同的上游內容；沒有回傳 None。
+
+    原樣沒命中時，全部換行為 CRLF 的文字檔（autocrlf 檢出）轉為 LF 再比一次。
+    含 NUL 或換行混用不轉換。
+    """
+    if content in upstream_contents:
+        return content
+    crlf_count = content.count(b"\r\n")
+    if not crlf_count or crlf_count != content.count(b"\n") or b"\0" in content:
+        return None
+    converted = content.replace(b"\r\n", b"\n")
+    return converted if converted in upstream_contents else None
+
+
 def _split_same_id(local_paths: list, upstream_paths: list) -> tuple:
     """同一 ID 的本地檔與上游檔配對，回傳 (installed 數, differing 路徑, 本地獨有路徑)。
 
-    依序配對：內容相同、檔名相同、其餘按路徑順序。
+    依序配對：內容相同（含只差 CRLF）、檔名相同、其餘按路徑順序。
     """
     if not upstream_paths:
         return 0, [], local_paths
@@ -76,10 +91,10 @@ def _split_same_id(local_paths: list, upstream_paths: list) -> tuple:
     upstream_contents = {content for _, content in unpaired}
     installed, remaining = 0, []
     for path in local_paths:
-        content = path.read_bytes()
-        if content in upstream_contents:
+        matched = _matching_content(path.read_bytes(), upstream_contents)
+        if matched is not None:
             installed += 1
-            _discard_first(unpaired, 1, content)
+            _discard_first(unpaired, 1, matched)
         else:
             remaining.append(path)
 

@@ -8,7 +8,7 @@
 
 `lib/upstream_status.py`（純函式 `classify`、`format_summary_lines`）比對本地 `.claude/error-patterns/` 與 sync-pull 已 clone 的上游樹，只讀這兩棵樹，不讀網路。比對鍵是檔名中的 pattern ID。`sync-claude-pull.py` 於刪除 clone 目錄前呼叫一次，結果在結束摘要印到 stderr，不影響結束碼。上游樹（clone 根下的 `error-patterns/`）不存在時，`classify` 拋 `FileNotFoundError`，sync-pull 於 stderr 印「error-pattern 上游狀態比對略過」與缺少的路徑，不列任何分類。
 
-分類以檔為單位。同一 ID 有多個檔時逐檔分類：先配內容相同的上游檔，再配檔名相同的，其餘依路徑順序逐一配剩下的上游檔；上游檔配完後多出的本地檔算本地獨有。
+分類以檔為單位。同一 ID 有多個檔時逐檔分類：先配內容相同的上游檔，再配檔名相同的，其餘依路徑順序逐一配剩下的上游檔；上游檔配完後多出的本地檔算本地獨有。內容比對時只差換行視為相同：本地檔換行全部是 CRLF 且不含 NUL 時，轉為 LF 後再比一次（換行混用不轉換）。
 
 | 狀態 | 判準 | 摘要 |
 |---|---|---|
