@@ -4,7 +4,7 @@ description: "Use this skill for managing git worktrees for Ticket-based develop
 argument-hint: "<subcommand> [args]"
 allowed-tools: Bash, Read, Write, Edit
 metadata:
-  version: 1.14.0
+  version: 1.14.1
 ---
 
 # Worktree Management SKILL
@@ -101,7 +101,7 @@ cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 wor
 - `create`：建立 worktree，見 `references/subcommands.md`〈create — 建立 Worktree〉
 - `status`：查看 worktree 狀態，見 `references/subcommands.md`〈status — 查看 Worktree 狀態〉
 - `merge`：前置驗證後以隔離索引 CAS 直接完成合併（支援 `--branch <分支名>`、`--pre-acceptance <理由>`、`--message <合併訊息>`、`--ticket <票號>`；落後 base 僅提示）（不再輸出 `git merge` 指令）；含 `pre_merge_check` 合併前檢查掛點（簽名、時機、失敗語意、重試成本），見 `references/subcommands.md`〈merge — 以隔離索引 CAS 合併分支〉
-- `cleanup`：三閘門安全清理。無參數為掃描模式；`<ticket-id>` 或 `--branch <分支名>`（擇一，後者用於 `worktree-agent-<id>`）為精確模式；`--force` 略過 Level 2／3 警告，Level 1 未 commit 不可繞過；精確模式另查兩項：Level 1 之後看派發紀錄，有代理人在用或讀不到派發狀態時停手，`--unlock` 明示才略過；最後看被忽略且無法還原的檔（`.env`、憑證、`settings.local.json`、`.claude/plans` 等），有就列出並以結束碼 1 停下，`--discard-ignored` 明示才一併刪除（只限精確模式，用於其他模式時結束碼 2；讀不到時不略過）；`--merged` 批次清除全部可清的 worktree 與分支（先印將清除與略過理由、將清除者列出 `scratch/` 的檔名與數量；全部成功或沒有可清者結束碼 0，任一移除失敗結束碼 1；與 `<ticket-id>`、`--branch`、`--force`、`--unlock`、`--if-removable` 互斥，違反時結束碼 2）；`<ticket-id> --if-removable` 可清就清，不可清印 `略過：<理由>` 且結束碼 0，沒有對應 worktree 時不輸出且結束碼 0，缺 `<ticket-id>` 結束碼 2；可清條件（掃描的「建議清理」、`--merged`、`--if-removable` 共用）為票 completed 或 closed、工作區乾淨、分支有自己的提交且已併入 main、無他人的鎖、無派發指向它、同票沒有回合未結束的派發、呼叫者不在其中、不是主 checkout、沒有被忽略且無法還原的檔，通過三閘門但不可清者在掃描中列於「需注意」且不給清理指令；刪分支撞到鎖檔時重試 3 次，已併入 main 的分支刪除失敗不建議 `-D`；git status 失敗（非零、逾時、找不到 git）時同樣擋下並印出原因；Level 2 在分支 tip 已在遠端 ref 上、或已併入本機 base 時通過，兩者皆否才警告；merge 前置的 working tree 檢查共用同一判定，status 失敗時同樣阻擋；移除逾時上限 300 秒（`WORKTREE_REMOVE_TIMEOUT_SECONDS`），實際耗時寫入 `worktree-merge.log`；移除失敗時僅在「status 全為 tracked 刪除且 HEAD 為 main 祖先」兩條件皆成立才以 `remove --force` 收尾並 prune，否則非 0 並列出不成立項；worktree 被鎖時停手回報鎖原因與 pid 存活，`--unlock` 明示才解鎖；例外是鎖的 pid 為呼叫者的祖先行程（派發方 session 自己持有），且分支已交回（有自己的提交並已併入 main），此時自動解鎖並印出判定；祖先持有但分支尚未交回時照舊停手，並註明代理人可能仍在執行；半刪 worktree（status 全為 tracked 刪除且 HEAD 為 main 祖先）重跑 cleanup 時 Level 1 放行並走收尾，有 untracked 或 modified 仍擋下；語意變更：`git branch -d` 失敗時 rc 由原本的 0 改為 1；worktree 移除後，macOS 上一併刪除 Xcode DerivedData 中 `info.plist` 的 `WorkspacePath` 位於該 worktree 內的目錄，並逐一印出路徑，其他 DerivedData 不動，刪除失敗只警告、不改 rc（`scripts/xcode_derived_data.py`）；實作在 `scripts/cleanup_command.py`，模組位置與測試替換規則見 `references/subcommands.md`〈cleanup — 模組位置〉
+- `cleanup`：三閘門安全清理。無參數為掃描模式；`<ticket-id>` 或 `--branch <分支名>`（擇一，後者用於 `worktree-agent-<id>`）為精確模式；`--force` 略過 Level 2／3 警告，Level 1 未 commit 不可繞過；精確模式另查兩項：Level 1 之後看派發紀錄，有代理人在用或讀不到派發狀態時停手，`--unlock` 明示才略過；最後看被忽略且無法還原的檔（`.env`、憑證、`settings.local.json`、`.claude/plans` 等），有就列出並以結束碼 1 停下，`--discard-ignored` 明示才一併刪除（只限精確模式，用於其他模式時結束碼 2；讀不到時不略過）；`--merged` 批次清除全部可清的 worktree 與分支（先印將清除與略過理由、將清除者列出 `scratch/` 的檔名與數量（其下 `build`、`node_modules` 等可重新產生的目錄以目錄名算一項）；移除前再查一次，其間出現無法還原的檔或讀不到時略過；全部成功或沒有可清者結束碼 0，任一移除失敗結束碼 1；與 `<ticket-id>`、`--branch`、`--force`、`--unlock`、`--if-removable` 互斥，違反時結束碼 2）；`<ticket-id> --if-removable` 可清就清，不可清印 `略過：<理由>` 且結束碼 0，沒有對應 worktree 時不輸出且結束碼 0，缺 `<ticket-id>` 結束碼 2；可清條件（掃描的「建議清理」、`--merged`、`--if-removable` 共用）為票 completed 或 closed、工作區乾淨、分支有自己的提交且已併入 main、無他人的鎖、無派發指向它、同票沒有回合未結束的派發、呼叫者不在其中、不是主 checkout、沒有被忽略且無法還原的檔，通過三閘門但不可清者在掃描中列於「需注意」且不給清理指令；刪分支撞到鎖檔時重試 3 次，已併入 main 的分支刪除失敗不建議 `-D`；git status 失敗（非零、逾時、找不到 git）時同樣擋下並印出原因；Level 2 在分支 tip 已在遠端 ref 上、或已併入本機 base 時通過，兩者皆否才警告；merge 前置的 working tree 檢查共用同一判定，status 失敗時同樣阻擋；移除逾時上限 300 秒（`WORKTREE_REMOVE_TIMEOUT_SECONDS`），實際耗時寫入 `worktree-merge.log`；移除失敗時僅在「status 全為 tracked 刪除且 HEAD 為 main 祖先」兩條件皆成立才以 `remove --force` 收尾並 prune，否則非 0 並列出不成立項；worktree 被鎖時停手回報鎖原因與 pid 存活，`--unlock` 明示才解鎖；例外是鎖的 pid 為呼叫者的祖先行程（派發方 session 自己持有），且分支已交回（有自己的提交並已併入 main），此時自動解鎖並印出判定；祖先持有但分支尚未交回時照舊停手，並註明代理人可能仍在執行；半刪 worktree（status 全為 tracked 刪除且 HEAD 為 main 祖先）重跑 cleanup 時 Level 1 放行並走收尾，有 untracked 或 modified 仍擋下；語意變更：`git branch -d` 失敗時 rc 由原本的 0 改為 1；worktree 移除後，macOS 上一併刪除 Xcode DerivedData 中 `info.plist` 的 `WorkspacePath` 位於該 worktree 內的目錄，並逐一印出路徑，其他 DerivedData 不動，刪除失敗只警告、不改 rc（`scripts/xcode_derived_data.py`）；實作在 `scripts/cleanup_command.py`，模組位置與測試替換規則見 `references/subcommands.md`〈cleanup — 模組位置〉
 
 ### 合併前全套件（merge 預設行為）
 
@@ -109,8 +109,8 @@ cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 wor
 
 **快照內跑的是受影響子集，全套件改在 main 上定期跑**（標題沿用「全套件」以保留既有引用錨點）：
 
-- **子集**：hooks、scripts、`skill:<名稱>` 三類 pytest 套件，只跑 `select_test_files` 選出的測試檔。選法是直接參照（匯入或字面提及改動檔，檔名不唯一時接受引號包住的父目錄名與檔名分別出現）加上沿匯入邊往上 2 層；遞移觸及的 conftest 不展開整個目錄。Flutter 與專案宣告套件照舊跑全套件。
-- **退回全套件**：選擇函式拋例外、依賴缺席、逾時（120 秒）、回傳 None、子集為 0 檔（下一項的耦合測試檔除外），該套件在定期全套件的暫停名單內（含暫停狀態讀不到）、定期全套件中未判定或未執行，或定期全套件已停用，該套件改跑全套件。`worktree-merge.log` 每個套件記一行 `[合併前測試] 測試子集：套件 <名> 選中 N 檔` 或 `…退回全套件（<理由>）`。
+- **子集**：hooks、scripts、`skill:<名稱>` 三類 pytest 套件，只跑 `select_test_files` 選出的測試檔。選法是直接參照（匯入或字面提及改動檔，檔名不唯一時接受引號包住的父目錄名與檔名分別出現）加上沿匯入邊往上 2 層；遞移觸及的 conftest 不展開整個目錄。Flutter 與專案宣告套件照舊跑全套件。執行時才列舉檔案的掃描型測試另依 `.claude/config/scan-tests.json` 加選，見 `references/subcommands.md`〈掃描型測試清單〉。
+- **退回全套件**：選擇函式拋例外、依賴缺席、逾時（120 秒）、回傳 None、子集為 0 檔（下一項的耦合測試檔、只因掃描型測試清單加選的套件除外；掃描型測試不計入檔數）、掃描型測試清單有誤，該套件在定期全套件的暫停名單內（含暫停狀態讀不到）、定期全套件中未判定或未執行，或定期全套件已停用，該套件改跑全套件。`worktree-merge.log` 每個套件記一行 `[合併前測試] 測試子集：套件 <名> 選中 N 檔` 或 `…退回全套件（<理由>）`。
 - **耦合測試檔**：skill 套件與 scripts 只因匯入關係（`.claude/lib/` 改動、他 skill 的頂層模組改動）被加選而子集為 0 檔時，只跑該套件中直接匯入該模組（或 `lib`）的測試檔，日誌記 `選中 N 檔（子集 0 檔，改跑耦合測試檔）`。仍跑全套件的情形：套件自身有改動、hooks 套件、任一加選來源沒有耦合測試檔、`conftest.py` 或 tests 目錄的共用 helper 匯入該模組、掃描時有檔讀不到，以及上一項的其他條件。漏抓由定期全套件補償。
 - **main 定期全套件**：從上次定期全套件完成時的 head 起算，累計 4 筆合併且 heavy 名額空閒時，在 main 上跑全套件；累計 8 筆時不論是否空閒都強制排入。以脫離 session 的子程序執行，合併不等它。狀態在 `.claude/logs/merge-gate-periodic.json`；標記為執行中但 pid 已死、已是別的程序、標記無法解析，或無法比對程序且超過 4 小時時，判為殘留並重跑。手動執行：`uv run --no-project --with pyyaml .claude/skills/worktree/scripts/merge_gate.py periodic-run|periodic-status --repo <主 checkout>`。
 - **定期全套件的沿用**：每個套件比對綠燈紀錄的 commit 與本輪 head，差異不觸及該套件（與合併重試相同的判準，lib 不收窄）時不實跑，日誌記 `[定期全套件] 套件 <名>：沿用`。紀錄來源是定期全套件實跑的綠燈與合併閘門跑全套件的綠燈（子集、只檢查改動檔不算）。暫停中、未判定、未執行、不穩定的套件一律實跑。每 2 輪（`PERIODIC_FULL_RUN_EVERY`）強制全部實跑一次，狀態檔沒有輪次計數時當輪即強制。環境變動、間歇失敗、套件讀取了選擇規則看不到的檔案，要到強制輪才會被抓到。
@@ -137,7 +137,7 @@ cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 wor
 | `.claude/lib/` | hooks pytest（其 testpaths 已含 `../lib/tests`）＋ scripts pytest ＋ 「帶 `tests/`、有 .py 匯入 `lib`，且提到被改模組、（遞移）匯入它、或提到其匯入者檔名」的 skill（掃描快照得出，不寫死清單）。改到子目錄內的檔、非 .py、`__init__.py`、已刪除的模組，或被其他 lib 檔提到的模組，或掃描時有檔讀不到、或定期全套件停用、有套件暫停中、暫停狀態讀不到時，匯入 `lib` 者全選；定期全套件的二分與解除暫停判定一律全選 |
 | `.claude/hooks/`、無 `tests/` 的 skill、rules、settings.json 等其他 `.claude/` 路徑 | hooks pytest：`uv --directory .claude/hooks run pytest`（hook 測試會讀這些檔） |
 | 新增或修改的 `.claude/` 測試檔（`test_*.py`，含 `def test_`）不屬任何套件的收集範圍 | 判紅並列出檔名，不跑套件；`.claude/hooks/archived/` 與專案宣告套件範圍內的檔除外 |
-| 只改票檔、版本日誌或其他範圍外路徑 | 免跑；範圍外路徑（豁免清單除外）以 `WARNING` 列出，超過 10 個截斷並附總數，部分免跑時同樣列出；只提醒，不改變放行與否 |
+| 只改票檔、版本日誌或其他範圍外路徑（落在掃描型測試清單範圍內者除外） | 免跑；範圍外路徑（豁免清單除外）以 `WARNING` 列出，超過 10 個截斷並附總數，部分免跑時同樣列出；只提醒，不改變放行與否 |
 
 **專案宣告（取代內建 Flutter 對應）**：專案可在 `.claude/project-integration/merge-gate.yaml`（根層 `project-integration/`，sync 雙向排除）宣告套件對應；閘門從合併快照（合併 commit）讀取，分支自身新增或修改的宣告對該分支即時生效。欄位格式、取代與加選規則、格式錯誤判紅，見 `references/subcommands.md`〈專案宣告（merge-gate.yaml）〉。
 

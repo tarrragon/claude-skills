@@ -29,12 +29,16 @@ except ImportError:
 IGNORED_SCAN_TIMEOUT_SECONDS = 60
 # 名稱相符的目錄整個略過，不走訪：內容可重新產生，或只屬本次執行
 REGENERABLE_DIRS = ALL_TOOL_ARTIFACT_PATTERNS | {
-    "node_modules", "build", ".dart_tool", "Pods", "public", "hook-logs", "hook-state",
+    "node_modules", "build", ".dart_tool", "Pods", "public", "hook-logs", "hook-state", "venv", ".tox",
 }
-KEEP_NAMES = CREDENTIAL_PATTERNS | {"settings.local.json", "key.properties"}
+GENERIC_DIRS = {"build", "public"}  # 人寫的內容也常用的目錄名
+VIRTUALENV_DIRS = {"venv", ".venv", ".tox"}
+KEEP_NAMES = CREDENTIAL_PATTERNS | {"settings.local.json", "key.properties", ".envrc", ".npmrc"}
 KEEP_SUFFIXES = tuple(sorted((EXCLUDE_SUFFIXES - {".pyc"}) | {".keystore"}))
 KEEP_ROOTS = (".claude/plans/", ".claude/analyses/", ".claude/handoff/")
 DISPOSABLE_ROOT = "scratch/"
+# git 讀不到目錄時結束碼仍為 0，只在 stderr 警告；以 LC_ALL=C 執行，字樣固定
+_UNREADABLE_DIR_MARKER = "could not open directory"
 
 
 class IgnoredFilesUnavailable(Exception):
@@ -51,6 +55,15 @@ class LossContext(NamedTuple):
 class LossFinding(NamedTuple):
     label: str             # 接在數量後面的說明，例如「個被忽略且無法還原的檔」
     files: List[str]
+
+
+LOSS_NAMES_SHOWN = 5  # 摘要每類最多列出的檔名數
+
+
+def brief_names(files: List[str]) -> str:
+    """摘要用的檔名清單；超過 LOSS_NAMES_SHOWN 個時標示另有幾個。"""
+    rest = len(files) - LOSS_NAMES_SHOWN
+    return "、".join(files[:LOSS_NAMES_SHOWN]) + ("，另有 {} 個".format(rest) if rest > 0 else "")
 
 
 class RemovalFindings(NamedTuple):
@@ -70,7 +83,7 @@ def _listed(worktree: str, deadline: float) -> List[str]:
     try:
         result = subprocess.run(
             ["git", "-C", worktree, "ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z"],
-            capture_output=True, timeout=remaining,
+            capture_output=True, timeout=remaining, env={**os.environ, "LC_ALL": "C"},
         )
     except subprocess.TimeoutExpired as exc:
         raise IgnoredFilesUnavailable("逾時") from exc
@@ -78,7 +91,21 @@ def _listed(worktree: str, deadline: float) -> List[str]:
         raise IgnoredFilesUnavailable(str(exc)) from exc
     if result.returncode != 0:
         raise IgnoredFilesUnavailable(result.stderr.decode("utf-8", "replace").strip() or "git 結束碼 {}".format(result.returncode))
+    unreadable = [line for line in result.stderr.decode("utf-8", "replace").splitlines() if _UNREADABLE_DIR_MARKER in line]
+    if unreadable:
+        raise IgnoredFilesUnavailable("；".join(unreadable))
     return [os.fsdecode(item) for item in result.stdout.split(b"\0") if item]
+
+
+def _is_regenerable_dir(rel: str) -> bool:
+    """rel 為相對 worktree 根的目錄；KEEP_ROOTS 內是人寫的內容，通用名（GENERIC_DIRS）的目錄也要走訪。"""
+    name = Path(rel).name
+    return name in REGENERABLE_DIRS and not (name in GENERIC_DIRS and rel.startswith(KEEP_ROOTS))
+
+
+def _inside_virtualenv(rel: str) -> bool:
+    """檔案位於虛擬環境內。虛擬環境自帶的 .gitignore 會讓 git 逐檔列出，不會列成「venv/」一項。"""
+    return not rel.startswith((*KEEP_ROOTS, DISPOSABLE_ROOT)) and not VIRTUALENV_DIRS.isdisjoint(rel.split("/")[:-1])
 
 
 def _expand(worktree: str, entry: str, deadline: float) -> List[str]:
@@ -86,9 +113,11 @@ def _expand(worktree: str, entry: str, deadline: float) -> List[str]:
 
     這類目錄在 scratch/ 之下仍以「目錄名/」列為一項（照刪但要讓使用者知道），其他位置略過。
     """
+    if _inside_virtualenv(entry):
+        return []
     if not entry.endswith("/"):
         return [entry]
-    if Path(entry).name in REGENERABLE_DIRS:
+    if _is_regenerable_dir(entry):
         return [entry] if entry.startswith(DISPOSABLE_ROOT) else []
 
     def fail(exc: OSError) -> None:
@@ -97,10 +126,10 @@ def _expand(worktree: str, entry: str, deadline: float) -> List[str]:
     files = []
     for folder, dirs, names in os.walk(os.path.join(worktree, entry), onerror=fail):
         check_deadline(deadline)
-        skipped = [Path(os.path.relpath(os.path.join(folder, d), worktree)).as_posix() + "/"
-                   for d in dirs if d in REGENERABLE_DIRS]
-        files += [rel for rel in skipped if rel.startswith(DISPOSABLE_ROOT)]
-        dirs[:] = [d for d in dirs if d not in REGENERABLE_DIRS]
+        rels = {d: Path(os.path.relpath(os.path.join(folder, d), worktree)).as_posix() + "/" for d in dirs}
+        skipped = {d for d, rel in rels.items() if _is_regenerable_dir(rel)}
+        files += [rels[d] for d in dirs if d in skipped and rels[d].startswith(DISPOSABLE_ROOT)]
+        dirs[:] = [d for d in dirs if d not in skipped]
         files += [Path(os.path.relpath(os.path.join(folder, n), worktree)).as_posix() for n in names]
         # 指向目錄的連結不會被走訪，當成檔案列出
         files += [Path(os.path.relpath(os.path.join(folder, d), worktree)).as_posix()
@@ -118,10 +147,24 @@ def _is_irreplaceable(rel: str) -> bool:
     )
 
 
+def _is_inside(path: str, folder: str) -> bool:
+    """path 解析連結後是否位於 folder 內；逐層以 samefile 比對，不受大小寫或路徑寫法影響。"""
+    current = os.path.realpath(path)
+    while True:
+        parent = os.path.dirname(current)
+        if parent == current:
+            return False
+        if os.path.samefile(parent, folder):
+            return True
+        current = parent
+
+
 def _same_as_main(ctx: LossContext, rel: str) -> bool:
     source, target = os.path.join(ctx.worktree, rel), os.path.join(ctx.main, rel)
     try:
-        return os.path.isfile(target) and filecmp.cmp(source, target, shallow=False)
+        if not os.path.isfile(target) or _is_inside(target, ctx.worktree):
+            return False  # 主 checkout 的檔是連到此 worktree 的連結時，移除後兩邊都沒有
+        return filecmp.cmp(source, target, shallow=False)
     except OSError as exc:
         raise IgnoredFilesUnavailable(str(exc)) from exc
 

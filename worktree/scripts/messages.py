@@ -85,12 +85,14 @@ class MergeMessages:
     SKIP_GATE_NEEDS_REASON = "[錯誤] --skip-gate 必須附理由"
     CAS_SYNC_FAILED = "(同步共用 index 失敗：{error})"
     CAS_SYNC_FAILED_GUIDE = (
-        "[merge-cas] [警告] 共用 index 同步重試後仍失敗，下列檔案的 index 與工作區停在合併前版本，"
-        "status 會呈現為 staged 反向變更：此狀態下勿裸 commit，否則會把本次合併回退。"
-        "處置：先 git diff --cached --name-only 確認受影響檔，確認 .git/index.lock 已不存在且無 git 行程後，"
-        "對這些檔執行 git restore --staged --worktree --source=HEAD -- <檔案> 回到 HEAD。"
-        "最後一次失敗原因：{error}"
+        "[merge-cas] [警告] 合併已寫入，但共用 index 與工作區沒有同步完成。此狀態下勿裸 commit，否則會把本次合併回退。"
+        "受影響的檔可能是 staged 反向變更，也可能只有工作區停在舊版（顯示為未暫存修改）。"
+        "處置：確認 .git/index.lock 已不存在、沒有 git 行程，且下列檔案沒有他人的編輯，再只對它們執行 "
+        "git restore --staged --worktree --source=HEAD -- {files}\n"
+        "其他檔即使出現在 git status 也不要還原，那是他人的工作。最後一次失敗原因：{error}"
     )
+    CAS_SYNC_FILES_UNKNOWN = "<檔名取不到，先以 git diff --name-only {old} {new} 列出>"
+    CAS_VERIFY_FAILED = "[merge-cas] [警告] 已同步 {count} 檔，但三平面核對沒有完成，請以 git status 確認：{error}"
     CAS_RESULT ="合併提交：{commit}（嘗試 {attempts} 次）\n同步共用 index/工作區：{synced} 檔；三平面核對不一致：{bad} 檔"
     CAS_SKIPPED_FILE = "  [未同步，index 或工作區已被改動] {path}"
     CAS_PLANE_MISMATCH = "  [三平面不一致] {path}"
@@ -106,11 +108,11 @@ class CreateMessages:
     DEPENDENCY_BRANCH_NOT_FOUND = "依賴分支不存在，跳過：{branch}"
     DEPENDENCY_TICKET_NOT_COMPLETED = "依賴 Ticket {ticket_id} 狀態非 completed（{status}），跳過合併"
     DEPENDENCY_SECTION_HEADER = "正在檢查 blockedBy 依賴分支..."
-    DEPENDENCY_MERGE_ABORT_HINT = "放棄本次合併：\n  cd {worktree_path}\n  git merge --abort"
+    DEPENDENCY_MERGE_ABORT_HINT = "放棄本次合併：\n  git -C {worktree_path} merge --abort"
 
     # 合併失敗的共用訊息（併 main 與併依賴分支）
     GIT_NO_OUTPUT = "git 沒有輸出訊息"
-    MERGE_INCOMPLETE = "合併未完成（沒有衝突檔）：git merge --abort 後重新合併"
+    MERGE_INCOMPLETE = "合併未完成（沒有衝突檔）：git -C {worktree_path} merge --abort 後重新合併"
     LEFTOVER_LOCK = "殘留鎖檔：{path}（{size} 位元組）"
     LEFTOVER_LOCK_HINT = "確認沒有 git 程序在執行後再刪除；refs/heads 的鎖會擋住其他票的自動提交"
     TICKET_FILE_NOT_FOUND = "[警告] 找不到 Ticket 檔案：{path}"
@@ -125,18 +127,17 @@ class CreateMessages:
         "[阻擋] 合併 {base} 發生衝突，worktree 需要人工處理才能安全使用。\n\n"
         "衝突詳情：\n{output}\n\n"
         "請手動處理：\n"
-        "  cd {worktree_path}\n"
-        "  git status              # 檢視衝突檔案\n"
+        "  git -C {worktree_path} status    # 檢視衝突檔案\n"
         "  # 編輯解決衝突後：\n"
-        "  git add <file>\n"
-        "  GIT_EDITOR=true git merge --continue\n\n"
+        "  git -C {worktree_path} add <file>\n"
+        "  GIT_EDITOR=true git -C {worktree_path} merge --continue\n\n"
         "或放棄本次合併：\n"
-        "  cd {worktree_path} && git merge --abort"
+        "  git -C {worktree_path} merge --abort"
     )
     MAIN_MERGE_FAILED = (
         "[警告] 合併 {base} 失敗：{error}\n"
         "請手動檢查 worktree 狀態：\n"
-        "  cd {worktree_path} && git status"
+        "  git -C {worktree_path} status"
     )
 
     # 框架檔不進版控的專案：帶入框架檔
@@ -148,7 +149,7 @@ class CreateMessages:
     MACOS_PODS_HINT = (
         "提示：如需執行 flutter build macos / flutter test -d macos，"
         "請先安裝 CocoaPods 依賴：\n"
-        "  cd {worktree_path}/macos && pod install"
+        "  (cd {worktree_path}/macos && pod install)"
     )
 
 
@@ -195,6 +196,7 @@ class CleanupMessages:
     NOT_REMOVABLE_MAIN_CHECKOUT = "主 checkout 不可清除"
     NOT_REMOVABLE_MAIN_UNKNOWN = "無法確認是否為主 checkout：{error}"
     NOT_REMOVABLE_LOSS = "{count} {label}：{names}"
+    LOSS_NEXT_STEP = "（要留的先移到 worktree 以外；確定不要時執行 worktree cleanup {target} --discard-ignored）"
     NOT_REMOVABLE_IGNORED_UNAVAILABLE = "讀不到被忽略的檔：{reason}"
     REASON_SEPARATOR = "；"
 
@@ -211,6 +213,7 @@ class CleanupMessages:
         "無法確認會失去什麼，不移除（--force 與 --discard-ignored 都無效）。排除原因後重跑。"
     )
     IN_USE_REJECTED = "[停手] {reason}。確認代理人已停止後，以 --unlock 重跑。"
+    IN_USE_LOCK_NOTE = "此 worktree 另有鎖，--unlock 會一併解開：\n  鎖原因：{reason}\n  持鎖者：{holder}"
     DISCARD_NEEDS_TARGET = "[錯誤] --discard-ignored 需搭配 <ticket-id> 或 --branch，不可用於掃描、--merged 或 --if-removable"
 
     # ===== --merged / --if-removable =====
@@ -218,6 +221,7 @@ class CleanupMessages:
     MERGED_SKIP_HEADER = "略過："
     MERGED_NONE = "  （無）"
     SKIPPED = "略過：{reasons}"
+    SKIPPED_BEFORE_REMOVE = "略過：{name}  [判定可清之後才出現：{reasons}]"
     MERGED_EXCLUSIVE = "[錯誤] --merged 不可與 <ticket-id>、--branch、--force、--unlock、--if-removable 併用"
     IF_REMOVABLE_NEEDS_TICKET = "[錯誤] --if-removable 需指定 <ticket-id>，且不可與 --branch 併用"
 

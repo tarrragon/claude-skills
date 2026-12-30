@@ -1204,6 +1204,28 @@ class TestBranchDeleteFailure:
         ok, msg = cleanup_command._cleanup_execute(str(item["path"]), item["branch"])
         assert not ok and f"git branch -D {item['branch']}" in msg
 
+    # (git 版本, 拒絕刪除時的輸出)；2.39.5 的建議行沒有 hint: 前綴
+    _REFUSALS = [
+        ("2.39.5", "error: The branch 'b' is not fully merged.\n"
+                   "If you are sure you want to delete it, run 'git branch -D b'."),
+        ("2.50.1", "error: the branch 'b' is not fully merged\n"
+                   "hint: If you are sure you want to delete it, run 'git branch -D b'\n"
+                   'hint: Disable this message with "git config set advice.forceDeleteBranch false"'),
+    ]
+
+    @pytest.mark.parametrize("version, error", _REFUSALS, ids=[r[0] for r in _REFUSALS])
+    def test_merged_message_drops_git_force_advice(self, monkeypatch, version, error):
+        monkeypatch.setattr(cleanup_command, "_is_branch_merged_to_base", lambda branch: True)
+        msg = cleanup_command._branch_delete_failure_message("b", error)
+        assert "-D" not in msg
+        assert error.splitlines()[0] in msg
+
+    @pytest.mark.parametrize("version, error", _REFUSALS, ids=[r[0] for r in _REFUSALS])
+    def test_unmerged_message_keeps_force_advice(self, monkeypatch, version, error):
+        monkeypatch.setattr(cleanup_command, "_is_branch_merged_to_base", lambda branch: False)
+        msg = cleanup_command._branch_delete_failure_message("b", error)
+        assert "git branch -D b" in msg
+
 
 class TestLevel1HalfRemovedMessage:
     """半刪 worktree 的 Level 1 訊息（3.10.0-W1-718 的對照測試）"""
@@ -1374,3 +1396,107 @@ class TestExactModeDispatch:
         assert "[停手] 有派發指向此 worktree" in capsys.readouterr().out
         assert _run_cli(monkeypatch, item["ticket"], "--unlock", *extra) == 0
         assert loss_lab.exists(item) == (False, False)
+
+
+# ===== 判定可清之後、移除之前的變化，以及停手訊息 =====
+
+
+def _before_walk(monkeypatch, actions):
+    """actions[n]：第 n 次走訪前執行。--merged 為判定、計畫、移除前三次；--if-removable 為判定、移除前兩次。"""
+    real, count = cleanup_command._find_losses, []
+
+    def find(path):
+        count.append(path)
+        if len(count) in actions:
+            actions[len(count)]()
+        return real(path)
+
+    monkeypatch.setattr(cleanup_command, "_find_losses", find)
+
+
+def _timeout():
+    from ignored_loss import IgnoredFilesUnavailable
+
+    raise IgnoredFilesUnavailable("逾時")
+
+
+@pytest.mark.parametrize("flags, last_walk", [(["--merged"], 3), (["{ticket}", "--if-removable"], 2)])
+@pytest.mark.parametrize("late", [".env", "逾時"])
+def test_loss_found_right_before_removal_keeps_worktree(loss_lab, monkeypatch, capsys, flags, last_walk, late):
+    item = loss_lab.add(1)
+    _ignored(loss_lab, item)
+    action = _timeout if late == "逾時" else lambda: (item["path"] / ".env").write_text("v")
+    _before_walk(monkeypatch, {last_walk: action})
+    assert _run_cli(monkeypatch, *_argv(flags, item)) == 0
+    out = capsys.readouterr().out
+    assert loss_lab.exists(item) == (True, True)
+    assert "判定可清之後才出現" in out and late in out
+
+
+def test_merged_plan_prints_reason_when_its_walk_fails(loss_lab, monkeypatch, capsys):
+    """第 2 次走訪（印計畫時）逾時：印出理由；第 3 次讀得到，照常移除並列出自用檔。"""
+    item = loss_lab.add(1)
+    _ignored(loss_lab, item, "scratch/筆記.md")
+    _before_walk(monkeypatch, {2: _timeout})
+    assert _run_cli(monkeypatch, "--merged") == 0
+    out = capsys.readouterr().out
+    assert loss_lab.exists(item) == (False, False)
+    assert "讀不到被忽略的檔：逾時" in out and out.count("scratch/筆記.md") == 1
+
+
+def test_merged_lists_scratch_files_that_appear_after_the_plan(loss_lab, monkeypatch, capsys):
+    item = loss_lab.add(1)
+    _ignored(loss_lab, item, "scratch/a.md")
+    _before_walk(monkeypatch, {3: lambda: (item["path"] / "scratch" / "晚到.md").write_text("x")})
+    assert _run_cli(monkeypatch, "--merged") == 0
+    assert "自用檔 2 個：scratch/a.md、scratch/晚到.md" in capsys.readouterr().out
+
+
+def test_merged_does_not_repeat_unchanged_scratch_list(loss_lab, monkeypatch, capsys):
+    item = loss_lab.add(1)
+    _ignored(loss_lab, item, "scratch/a.md")
+    assert _run_cli(monkeypatch, "--merged") == 0
+    assert capsys.readouterr().out.count("scratch/a.md") == 1
+
+
+@pytest.mark.parametrize("flags", [["--merged"], ["{ticket}", "--if-removable"]])
+def test_automatic_paths_give_next_step(loss_lab, monkeypatch, capsys, flags):
+    item = loss_lab.add(1)
+    _ignored(loss_lab, item, *[f"conf/.env.{n}" for n in range(7)])
+    assert _run_cli(monkeypatch, *_argv(flags, item)) == 0
+    out = capsys.readouterr().out
+    assert "另有 2 個" in out and f"worktree cleanup {item['ticket']} --discard-ignored" in out
+
+
+def test_scan_gives_no_cleanup_command_for_losses(loss_lab, capsys):
+    item = loss_lab.add(1)
+    _ignored(loss_lab, item, ".env")
+    assert cmd_cleanup(None) == 0
+    out = capsys.readouterr().out
+    assert ".env" in out and "--discard-ignored" not in out and "worktree cleanup" not in out
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root 不受權限限制")
+@pytest.mark.parametrize("flags, code", [(["{ticket}"], 1), (["{ticket}", "--if-removable"], 0), (["--merged"], 0)])
+def test_unreadable_dir_not_ignored_keeps_worktree_intact(loss_lab, monkeypatch, capsys, flags, code):
+    item = loss_lab.add(1)
+    _ignored(loss_lab, item, "d/.env")
+    folder = item["path"] / "d"
+    folder.chmod(0)
+    try:
+        assert _run_cli(monkeypatch, *_argv(flags, item)) == code
+        assert (item["path"] / ".git").exists() and (item["path"] / "a.txt").exists()
+        assert "could not open directory" in capsys.readouterr().out
+    finally:
+        folder.chmod(0o755)
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_in_use_stop_also_names_the_lock(loss_lab, monkeypatch, capsys, locked):
+    item = loss_lab.add(1)
+    loss_lab.dispatch({"ticket_id": item["ticket"], "agent_id": "a1", "turn_ended_at": None})
+    if locked:
+        _git(loss_lab.root, "worktree", "lock", "--reason", "使用者保留", str(item["path"]))
+    assert _run_cli(monkeypatch, item["ticket"]) == 1
+    out = capsys.readouterr().out
+    assert "有派發指向此 worktree" in out and ("使用者保留" in out) is locked and ("另有鎖" in out) is locked

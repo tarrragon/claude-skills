@@ -371,9 +371,11 @@ class TestCreateMergeFailureWithRealGit:
         assert result == 1
         assert "[阻擋]" in out
         assert "衝突詳情：\na.txt\n" in out
-        assert "git status" in out
-        assert "git merge --abort" in out
-        assert "GIT_EDITOR=true git merge --continue" in out
+        worktree = derive_worktree_path(TICKET)
+        assert f"git -C {worktree} status" in out
+        assert f"git -C {worktree} merge --abort" in out
+        assert f"GIT_EDITOR=true git -C {worktree} merge --continue" in out
+        assert not [line for line in out.splitlines() if line.strip().startswith("cd ")]
         assert "git commit" not in [line.strip() for line in out.splitlines()]
         assert "建立成功" not in out
         assert "已自動" not in out
@@ -402,8 +404,7 @@ class TestCreateMergeFailureWithRealGit:
         assert result == 1
         assert f"合併依賴分支失敗：feat/{DEP_TICKET}" in out
         assert "a.txt" in out
-        assert f"cd {derive_worktree_path(TICKET)}" in out
-        assert "git merge --abort" in out
+        assert f"git -C {derive_worktree_path(TICKET)} merge --abort" in out
         assert "建立成功" not in out
 
     def test_dependency_merge_rejected_by_hook_shows_git_error(self, repo, monkeypatch, capsys):
@@ -518,7 +519,7 @@ exit 0
         assert result == 1
         assert str(head_lock) in out
         assert str(ref_lock) in out
-        assert "合併未完成（沒有衝突檔）：git merge --abort 後重新合併" in out
+        assert f"合併未完成（沒有衝突檔）：git -C {worktree} merge --abort 後重新合併" in out
         assert "確認沒有 git 程序在執行後再刪除" in out
         assert "[阻擋]" not in out
         assert "建立成功" not in out

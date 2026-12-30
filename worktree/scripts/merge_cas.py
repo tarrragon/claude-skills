@@ -9,6 +9,8 @@ MergeOutcome 為結果。_sleep／_clock 是測試接縫，只在本模組替換
 import contextlib
 import errno
 import os
+import shlex
+import stat
 import subprocess
 import sys
 import time
@@ -17,10 +19,12 @@ from typing import Callable, ContextManager, NamedTuple, Optional
 
 try:
     from .constants import DEFAULT_BASE_BRANCH
+    from .gate_snapshot import _sigterm_as_interrupt
     from .messages import MergeMessages
 except ImportError:
     # Fallback when running with scripts/ on sys.path (test 與直接執行情境)
     from constants import DEFAULT_BASE_BRANCH
+    from gate_snapshot import _sigterm_as_interrupt
     from messages import MergeMessages
 
 def resolve_main_checkout_root(active_root: str) -> str:
@@ -160,6 +164,7 @@ class MergeOutcome:
     attempts: int = 0
     own_files: Optional[list] = None  # 本批（呼叫端自己的分支）的檔；None＝未知，三平面核對全部視為本批
     via: str = ""  # 非空：由批次領導者（或閘門外的合併）寫入，本行程不重複同步；內容為來源說明
+    mismatched: list = field(default_factory=list)  # 各段同步後立即核對時 index 與該段 commit 不一致的檔
     guard_stderr: str = ""  # 成功寫入時 reference-transaction hook 的 stderr 原文；批次依寫入順序串接
     kind: str = ""  # ok=False 時的結果類別（KIND_*）
     cause: str = CAUSE_OTHER  # kind 為 aborted 時的原因（CAUSE_*）
@@ -426,11 +431,63 @@ def _parse_raw_diff(raw: bytes) -> list:
     return entries
 
 
-def _worktree_sha(repo: str, path: str) -> Optional[str]:
-    if not os.path.lexists(os.path.join(repo, path)):
-        return None
-    ok, sha = _git_out(["hash-object", "--", path], repo)
-    return sha if ok else "?"
+_UNREADABLE = ("?", "?")  # 目錄、讀不到或雜湊失敗：與任何版本都不相等
+_SYMLINK_MODE = "120000"
+
+
+def _needs_single_hash(path: str) -> bool:
+    """hash-object --stdin-paths 以行分隔、去掉行尾 CR，並把雙引號開頭的行當成跳脫格式。"""
+    return "\n" in path or "\r" in path or path.startswith('"')
+
+
+def _hash_files(repo: str, paths: list) -> dict:
+    """一般檔的 blob sha：{路徑: sha}。一次批次計算；批次失敗（例如其間有檔消失）改逐檔。"""
+    batch = [path for path in paths if not _needs_single_hash(path)]
+    table = {}
+    if batch:
+        data = b"".join(path.encode("utf-8", "surrogateescape") + b"\n" for path in batch)
+        proc = _git_raw(["hash-object", "--stdin-paths"], repo, data)
+        shas = proc.stdout.decode().split()
+        if proc.returncode == 0 and len(shas) == len(batch):
+            table = dict(zip(batch, shas))
+    for path in paths:
+        if path not in table:
+            ok, sha = _git_out(["hash-object", "--", path], repo)
+            table[path] = sha if ok else "?"
+    return table
+
+
+def _worktree_states(repo: str, paths: list) -> dict:
+    """工作區各路徑的 (mode, sha)；不存在為 None。core.fileMode 為 false 時一般檔的 mode 為空字串（不比對）。"""
+    ok, text = _git_out(["config", "--type=bool", "--get", "core.filemode"], repo)
+    use_mode = not (ok and text == "false")
+    states, regular = {}, {}
+    for path in paths:
+        full = os.path.join(repo, path)
+        try:
+            mode = os.lstat(full).st_mode
+        except (FileNotFoundError, NotADirectoryError):
+            states[path] = None
+            continue
+        if stat.S_ISLNK(mode):
+            proc = _git_raw(["hash-object", "--stdin"], repo, os.fsencode(os.readlink(full)))
+            states[path] = (_SYMLINK_MODE, proc.stdout.decode().strip()) if proc.returncode == 0 else _UNREADABLE
+        elif stat.S_ISREG(mode):
+            regular[path] = ("100755" if mode & stat.S_IXUSR else "100644") if use_mode else ""
+        else:
+            states[path] = _UNREADABLE
+    shas = _hash_files(repo, list(regular))
+    states.update({path: (mode, shas[path]) for path, mode in regular.items()})
+    return states
+
+
+def _is_version(state: Optional[tuple], mode: str, sha: str) -> bool:
+    """index 或工作區的狀態是否等於 diff-tree 列出的該版本；全 0 的 sha 表示該版本沒有這個檔。"""
+    if set(sha) == {_ZERO_SHA_CHAR}:
+        return state is None
+    if state is None or state[1] != sha:
+        return False
+    return state[0] == mode or (state[0] == "" and mode != _SYMLINK_MODE)
 
 
 def _index_entries(repo: str) -> dict:
@@ -446,12 +503,38 @@ def _index_entries(repo: str) -> dict:
     return table
 
 
-def _unchanged_since(entry: tuple, index: dict, repo: str) -> bool:
-    """index 與工作區皆等於舊 HEAD 的該路徑才可同步。"""
-    old_mode, _, old_sha, _, _, path = entry
-    if set(old_sha) == {_ZERO_SHA_CHAR}:  # 新增檔：舊 HEAD 不存在，index 與工作區也須不存在
-        return path not in index and _worktree_sha(repo, path) is None
-    return index.get(path) == (old_mode, old_sha) and _worktree_sha(repo, path) == old_sha
+def _syncable(entry: tuple, index: dict, disk: dict, tried: bool) -> bool:
+    """index 與工作區皆等於舊 HEAD 才可同步。
+
+    tried：本行程上一次嘗試已選中此檔時，另接受做到一半的狀態（index 已是新版，工作區是舊版或新版）。
+    """
+    old_mode, new_mode, old_sha, new_sha, _, path = entry
+    if path in index and index[path] is None:
+        return False  # 有衝突 stage
+    staged, on_disk = index.get(path), disk[path]
+    if _is_version(staged, old_mode, old_sha) and _is_version(on_disk, old_mode, old_sha):
+        return True
+    return tried and _is_version(staged, new_mode, new_sha) and (
+        _is_version(on_disk, old_mode, old_sha) or _is_version(on_disk, new_mode, new_sha))
+
+
+def _blocked_by_parent(repo: str, path: str, removing: set) -> bool:
+    """上層路徑有非目錄（檔案或連結）擋著：checkout-index -f 會刪掉它。同一次同步會先移除的檔不算。"""
+    parent = os.path.dirname(path)
+    while parent:
+        full = os.path.join(repo, parent)
+        if os.path.lexists(full) and parent not in removing and (os.path.islink(full) or not os.path.isdir(full)):
+            return True
+        parent = os.path.dirname(parent)
+    return False
+
+
+def _select_entries(repo: str, entries: list, tried: list) -> list:
+    """比對後可同步的項目；同一次讀取 index 與批次雜湊，縮短比對到寫入的間隔。"""
+    index, disk = _index_entries(repo), _worktree_states(repo, [e[5] for e in entries])
+    chosen = [e for e in entries if _syncable(e, index, disk, e in tried)]
+    removing = {e[5] for e in chosen if e[4] == "D"}
+    return [e for e in chosen if e[4] == "D" or not _blocked_by_parent(repo, e[5], removing)]
 
 
 def _apply_sync(repo: str, to_sync: list) -> tuple[str, str]:
@@ -478,46 +561,131 @@ def _apply_sync(repo: str, to_sync: list) -> tuple[str, str]:
     return "done", ""
 
 
-def _sync_shared_checkout(repo: str, base: str, old_head: str, new_head: str) -> tuple[list, list]:
+@dataclass
+class _Segment:
+    """一次 ref 推進與它的同步進度；中斷後以同一個物件補做，才認得做到一半的檔。"""
+
+    old: str
+    new: str
+    entries: Optional[list] = None  # None 表示還沒取得改動清單
+    tried: list = field(default_factory=list)  # 最近一次嘗試選中的項目
+
+    def failed_files(self) -> str:
+        """同步沒完成時要還原的檔，供貼進命令。"""
+        names = [e[5] for e in self.tried or self.entries or []]
+        if names:
+            return " ".join(shlex.quote(name) for name in names)
+        return MergeMessages.CAS_SYNC_FILES_UNKNOWN.format(old=self.old, new=self.new)
+
+
+def _sync_shared_checkout(repo: str, base: str, old_head: str, new_head: str,
+                          segment: Optional[_Segment] = None) -> tuple[list, list]:
     """只同步「index 與工作區皆等於舊 HEAD」的檔；其餘列為 skipped 不動。回傳 (synced, skipped)。"""
+    segment = segment or _Segment(old_head, new_head)
     ok, current = _git_out(["symbolic-ref", "-q", "--short", "HEAD"], repo)
     if not ok or current != base:
+        segment.entries = []
         return [], []  # 共用 checkout 不在 base 分支：其 index 與本次 ref 推進無關
     raw = _git_raw(["diff-tree", "-r", "-z", "--raw", "--no-renames", old_head, new_head], repo).stdout
-    entries = _parse_raw_diff(raw)
-    index = _index_entries(repo)
-    to_sync = [e for e in entries if _unchanged_since(e, index, repo)]
-    skipped = [e[5] for e in entries if e not in to_sync]
-    if to_sync:
-        status, error, _ = _run_with_retry(lambda: _apply_sync(repo, to_sync))
-        if status != "done":
-            _emit_cas_line(repo, MergeMessages.CAS_SYNC_FAILED_GUIDE.format(error=error))
-            return [], [e[5] for e in entries] + [MergeMessages.CAS_SYNC_FAILED.format(error=error)]
-    return [e[5] for e in to_sync], skipped
+    entries = segment.entries = _parse_raw_diff(raw)
+
+    def attempt() -> tuple[str, str]:
+        """每次嘗試都重新比對：退避期間他人可能暫存或改寫同檔，不可沿用上一次的判定。"""
+        segment.tried = _select_entries(repo, entries, segment.tried)
+        return _apply_sync(repo, segment.tried) if segment.tried else ("done", "")
+
+    status, error, _ = _run_with_retry(attempt)
+    if status != "done":
+        _emit_cas_line(repo, MergeMessages.CAS_SYNC_FAILED_GUIDE.format(files=segment.failed_files(), error=error))
+        return [], [e[5] for e in entries] + [MergeMessages.CAS_SYNC_FAILED.format(error=error)]
+    return [e[5] for e in segment.tried], [e[5] for e in entries if e not in segment.tried]
 
 
-def _verify_three_planes(repo: str, synced: list, new_head: str,
-                         own_files: Optional[list] = None) -> tuple[list, list]:
-    """三平面核對：同步過的檔 index 與 HEAD 是否一致。
+_SYNC_ERRORS = (OSError, subprocess.SubprocessError, ValueError)
 
-    回傳 (本批不一致, 他線暫態)。own_files 為本批（呼叫端自己的分支）的檔；None 時全部視為本批，
-    維持原判定。不在 own_files 內的不一致檔屬批次他方的檔，多為他線批次同步中的暫態。
+
+def _sync_after_write(repo: str, base: str, segment: _Segment) -> tuple[list, list, list]:
+    """寫入 ref 之後同步並立即三平面核對，回傳 (synced, skipped, mismatched)。
+
+    例外只警告不往外拋：ref 已寫入，不得改變合併結果或中斷同批後續成員。
     """
+    try:
+        synced, skipped = _sync_shared_checkout(repo, base, segment.old, segment.new, segment)
+    except _SYNC_ERRORS as exc:
+        _emit_cas_line(repo, MergeMessages.CAS_SYNC_FAILED_GUIDE.format(files=segment.failed_files(), error=exc))
+        return [], [e[5] for e in segment.entries or []] + [MergeMessages.CAS_SYNC_FAILED.format(error=exc)], []
+    try:
+        return synced, skipped, _verify_three_planes(repo, synced, segment.new)
+    except _SYNC_ERRORS as exc:
+        _emit_cas_line(repo, MergeMessages.CAS_VERIFY_FAILED.format(count=len(synced), error=exc))
+        return synced, skipped, []
+
+
+def _sync_single(repo: str, base: str, segment: _Segment) -> tuple[list, list, list]:
+    """單票路徑：同步途中被中斷時補做一次再往外拋。
+
+    此時已離開呼叫端的 hold（或從未進入），SIGTERM 轉 KeyboardInterrupt 須在這裡自己提供。
+    """
+    with _sigterm_as_interrupt():
+        try:
+            return _sync_after_write(repo, base, segment)
+        except KeyboardInterrupt:
+            _sync_after_write(repo, base, segment)
+            raise
+
+
+# 閘門續測期間從主 checkout 載入的檔：包裝腳本、它與閘門共用的 lib、閘門自己延後匯入的模組。
+# 拆批後先寫入的段含這些檔時，立即同步會讓包裝腳本載入新版而持有名額的本行程仍是舊版，故延到整批結束。
+GATE_RUNTIME_PATHS = (".claude/scripts/run-with-timeout.py", ".claude/lib/", ".claude/skills/worktree/scripts/")
+GATE_RUNTIME_EXCLUDED = (".claude/lib/tests/",)  # 只有測試會載入
+
+
+def _touches_gate_runtime(repo: str, old_head: str, new_head: str) -> bool:
+    """該段是否改到 GATE_RUNTIME_PATHS；查不到（含逾時）時視為有，延後同步。"""
+    try:
+        proc = _git_raw(["diff-tree", "-r", "--name-only", "-z", "--no-renames", old_head, new_head], repo)
+    except (OSError, subprocess.SubprocessError) as exc:
+        _emit_cas_line(repo, f"[WARNING] 查不到本段的改動清單，延到整批結束才同步：{exc}")
+        return True
+    paths = [raw.decode("utf-8", "surrogateescape") for raw in proc.stdout.split(_NUL) if raw]
+    return proc.returncode != 0 or any(
+        path.startswith(GATE_RUNTIME_PATHS) and not path.startswith(GATE_RUNTIME_EXCLUDED) for path in paths)
+
+
+def _verify_three_planes(repo: str, synced: list, new_head: str) -> list:
+    """三平面核對：同步過的檔中 index 與 new_head 不一致者。須在同步後立即呼叫，之後他人的編輯不算。"""
+    if not synced:
+        return []
+    proc = _git_raw(["ls-tree", "-r", "-z", new_head], repo)
+    if proc.returncode != 0:
+        raise ValueError(proc.stderr.decode("utf-8", "replace").strip())
+    head = {}
+    for rec in proc.stdout.split(_NUL):
+        meta, _, path = rec.decode("utf-8", "surrogateescape").partition("\t")
+        if path:
+            mode, _, sha = meta.split(" ")
+            head[path] = (mode, sha)
     index = _index_entries(repo)
+    return [path for path in synced if index.get(path) != head.get(path)]
+
+
+def split_mismatched(mismatched: list, own_files: Optional[list]) -> tuple[list, list]:
+    """把核對不一致的檔分成 (本批不一致, 他線暫態)。
+
+    own_files 為本批（呼叫端自己的分支）的檔；None 時全部視為本批。不在 own_files 內者屬批次他方的檔。
+    """
     own = None if own_files is None else set(own_files)
-    bad, transient = [], []
-    for path in synced:
-        proc = _git_raw(["ls-tree", "-z", new_head, "--", path], repo)
-        head_meta = proc.stdout.decode("utf-8", "replace").split("\t")[0].split(" ")
-        head_sha = head_meta[2] if len(head_meta) == 3 else None
-        if (index.get(path) or (None, None))[1] != head_sha:
-            (bad if own is None or path in own else transient).append(path)
-    return bad, transient
+    bad = [path for path in mismatched if own is None or path in own]
+    return bad, [path for path in mismatched if path not in bad]
 
 
 def _own_files(repo: str, merge_commit: str) -> Optional[list]:
     """合併 commit 相對第一親代帶入的檔 = 該分支自己的檔；失敗回 None（呼叫端視為全部本批）。"""
-    ok, out = _git_out(["diff-tree", "-r", "--name-only", "--no-renames", f"{merge_commit}^1", merge_commit], repo)
+    try:
+        ok, out = _git_out(["diff-tree", "-r", "--name-only", "--no-renames", f"{merge_commit}^1", merge_commit], repo)
+    except (OSError, subprocess.SubprocessError) as exc:  # 合併已寫入，不得因分組資訊取不到而回報失敗
+        _emit_cas_line(repo, f"[WARNING] 查不到本批自己的檔，三平面核對全部視為本批：{exc}")
+        return None
     return out.splitlines() if ok else None
 
 
@@ -550,7 +718,11 @@ class _BatchRun:
         self.last_error = ""
         self.box: dict = {}  # 重試預算用盡時的中止原因
         self.guard_stderr = ""  # 各次成功寫入的 hook stderr，依序串接
-        self.segments: list = []  # 每次寫入的 (old, new)；外部 commit 落在段與段之間，不併入同步範圍
+        self.base = base
+        self.synced: list = []  # 各段同步結果；外部 commit 落在段與段之間，不併入同步範圍
+        self.skipped: list = []
+        self.mismatched: list = []
+        self.unsynced: list = []  # 已寫入而未同步完的 _Segment，依寫入順序；做完才移除
         self.tip = ""
         self.attempts = 0
 
@@ -580,6 +752,22 @@ class _BatchRun:
             if unit is not self.leader:
                 self.hooks.on_dropped(unit)
         self.pending = []
+
+    def _sync_segment(self, segment: _Segment) -> None:
+        """寫入一段後立即同步；該段含閘門執行期會載入的檔時延後，其後各段一併延後以維持順序。"""
+        waiting = bool(self.unsynced)
+        self.unsynced.append(segment)
+        if not waiting and not _touches_gate_runtime(self.repo, segment.old, segment.new):
+            self.sync_all()
+
+    def sync_all(self) -> None:
+        """同步全部待同步的段；中途被中斷時該段留在清單，再次呼叫即補做。"""
+        while self.unsynced:
+            synced, skipped, mismatched = _sync_after_write(self.repo, self.base, self.unsynced[0])
+            self.unsynced.pop(0)
+            self.synced += synced
+            self.skipped += skipped
+            self.mismatched += mismatched
 
     def _round(self) -> str:
         ok, head = _resolve_commit(self.ref, self.repo)
@@ -716,11 +904,11 @@ class _BatchRun:
             self.moved_by_exempt = _moved_by_exempt_only(self.repo, self.ref, commits[lo], self.exempt)
             self.pending = units[lo:]
             return "retry"
-        self.guard_stderr += proc.stderr.decode("utf-8", "replace")
-        self.segments.append((commits[lo], commits[hi]))
         self.tip = commits[hi]
-        for offset, unit in enumerate(units[lo:hi]):
+        for offset, unit in enumerate(units[lo:hi]):  # 先記已寫入再同步：同步的任何問題都不得使它被當成未寫入
             self.written[unit.branch] = commits[lo + 1 + offset]
+        self.guard_stderr += proc.stderr.decode("utf-8", "replace")
+        self._sync_segment(_Segment(commits[lo], commits[hi]))
         self.pending = units[hi:]
         if not self.pending:
             return "next"
@@ -741,17 +929,14 @@ def _merge_batch(leader: BatchItem, followers: list, repo: str, base: str,
         if not run.written:
             run.release_pending()
             return None
+    finally:  # 含中斷：已寫入而沒有同步完的段在離開前補上
+        run.sync_all()
     run.release_pending()
-    synced, skipped = [], []
-    if run.written:
-        for old, new in run.segments:
-            seg_synced, seg_skipped = _sync_shared_checkout(repo, base, old, new)
-            synced += seg_synced
-            skipped += seg_skipped
+    synced, skipped = run.synced, run.skipped
     if leader.branch in run.written:
         commit = run.written[leader.branch]
         return MergeOutcome(True, "", commit, synced, skipped, attempts, own_files=_own_files(repo, commit),
-                            guard_stderr=run.guard_stderr)
+                            mismatched=run.mismatched, guard_stderr=run.guard_stderr)
     verdict = run.leader_verdict or SuiteVerdict(KIND_ABORTED, error or MergeMessages.CAS_CHECK_FAILED,
                                                  run.box.get("cause", CAUSE_OTHER))
     return MergeOutcome(False, verdict.reason, "", synced, skipped, attempts, kind=verdict.kind,
@@ -814,6 +999,6 @@ def merge_branch_cas(
     if status != "done":
         return MergeOutcome(ok=False, error=error, attempts=attempts, kind=box.get("kind", KIND_ABORTED),
                             cause=box.get("cause", CAUSE_OTHER))
-    synced, skipped = _sync_shared_checkout(repo, base, box["old_head"], box["commit"])
+    synced, skipped, mismatched = _sync_single(repo, base, _Segment(box["old_head"], box["commit"]))
     return MergeOutcome(True, "", box["commit"], synced, skipped, attempts, own_files=_own_files(repo, box["commit"]),
-                        guard_stderr=box["guard_stderr"])
+                        mismatched=mismatched, guard_stderr=box["guard_stderr"])

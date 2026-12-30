@@ -311,15 +311,18 @@ def check_losses(project_root: Path, worktree_dir: Path) -> Tuple[Optional[str],
         return "整體期限不足，未確認被忽略的檔", []
     try:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-        from ignored_loss import removal_findings
+        from ignored_loss import brief_names, removal_findings
         findings = removal_findings(str(worktree_dir), str(project_root), timeout=timeout)
     except Exception as exc:  # 判不出會失去什麼就不刪；寫日誌並進摘要
         logging.getLogger(HOOK_NAME).error("check_losses: %s: %s", type(exc).__name__, exc, exc_info=True)
         return "讀不到被忽略的檔：{}: {}".format(type(exc).__name__, exc), []
     if findings.blockers:
-        return "；".join(
-            "{} {}：{}".format(len(item.files), item.label, "、".join(item.files[:5])) for item in findings.blockers
-        ), []
+        listed = "；".join(
+            "{} {}：{}".format(len(item.files), item.label, brief_names(item.files)) for item in findings.blockers
+        )
+        # 本 hook 只處理 agent-<id> 目錄，平台建立的分支名為 worktree-<目錄名>
+        return "{}（要留的先移到 worktree 以外；確定不要時執行 worktree cleanup --branch worktree-{} --discard-ignored）".format(
+            listed, worktree_dir.name), []
     return None, findings.disposable
 
 

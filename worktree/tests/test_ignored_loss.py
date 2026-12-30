@@ -183,3 +183,71 @@ def test_build_outside_scratch_is_neither_listed_nor_blocking(trees):
 def test_check_without_problem_is_not_listed(trees, monkeypatch, result):
     monkeypatch.setattr(ignored_loss, "LOSS_CHECKS", [lambda ctx: result])
     assert _findings(trees).blockers == []
+
+
+def _rules(trees, text):
+    (trees[1] / ".gitignore").write_text(text)
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root 不受權限限制")
+@pytest.mark.parametrize("name", ["d", "目錄"])
+def test_unreadable_directory_not_ignored_raises(trees, name):
+    """目錄本身沒有被忽略：git 結束碼 0，只在 stderr 警告。"""
+    folder = _write(trees[1], f"{name}/.env").parent
+    folder.chmod(0)
+    try:
+        with pytest.raises(IgnoredFilesUnavailable, match="could not open directory"):
+            _findings(trees)
+    finally:
+        folder.chmod(0o755)
+
+
+@pytest.mark.parametrize("name", ["venv", ".venv", ".tox"])
+@pytest.mark.parametrize("listed", [True, False])
+def test_virtualenv_does_not_block(trees, name, listed):
+    """專案沒列時，虛擬環境自帶的 .gitignore 讓 git 逐檔列出。"""
+    _rules(trees, f"{name}/\n" if listed else ".env\n")
+    _write(trees[1], f"{name}/.gitignore", "*\n")
+    _write(trees[1], f"{name}/lib/site-packages/certifi/cacert.pem")
+    findings = _findings(trees)
+    assert findings.blockers == [] and findings.disposable == []
+
+
+@pytest.mark.parametrize("rel, blocks", [
+    (".claude/plans/build/x.md", True), (".claude/plans/public/x.md", True), ("build/x.pem", False),
+    (".claude/plans/__pycache__/x.pyc", False), (".claude/analyses/node_modules/p/i.js", False),
+    (".claude/analyses/venv/lib/cacert.pem", False), (".claude/handoff/.tox/a.pem", False),
+])
+def test_regenerable_names_inside_keep_roots(trees, rel, blocks):
+    _rules(trees, ".claude/\nbuild/\n")
+    _write(trees[1], rel)
+    assert _blocked(_findings(trees)) == ([rel] if blocks else [])
+
+
+@pytest.mark.parametrize("rel, blocks", [(".envrc", True), (".npmrc", True), ("secret_key.txt", False)])
+def test_listed_names(trees, rel, blocks):
+    _rules(trees, ".envrc\n.npmrc\nsecret_key.txt\n")
+    _write(trees[1], rel)
+    assert _blocked(_findings(trees)) == ([rel] if blocks else [])
+
+
+def test_main_file_linking_into_worktree_blocks(trees):
+    main, wt = trees
+    _write(wt, ".env", "same")
+    (main / ".env").symlink_to(wt / ".env")
+    assert _blocked(_findings(trees)) == [".env"]
+
+
+def test_main_link_with_other_spelling_blocks(trees, tmp_path):
+    main, wt = trees
+    _write(wt, ".env", "same")
+    if not (tmp_path / "WT").exists():
+        pytest.skip("檔案系統區分大小寫")
+    (main / ".env").symlink_to(tmp_path / "WT" / ".env")
+    assert _blocked(_findings(trees)) == [".env"]
+
+
+def test_brief_names_marks_the_rest():
+    names = list("abcdefg")
+    assert ignored_loss.brief_names(names) == "a、b、c、d、e，另有 2 個"
+    assert ignored_loss.brief_names(names[:5]) == "a、b、c、d、e"

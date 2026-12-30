@@ -151,3 +151,15 @@ def test_registered_check_applies_without_changing_hook(zombie, monkeypatch):
 
     assert wt.is_dir()
     assert "1 個框架檔有本地修改：x.py" in hook.summarize([result])
+
+
+def test_summary_marks_the_rest_and_gives_next_step(zombie):
+    repo, wt = zombie
+    (wt / "private").mkdir()
+    for n in range(7):
+        (wt / "private" / f"{n}.txt").write_text("k\n")
+
+    summary = hook.summarize([_process(repo, wt)])
+
+    assert wt.is_dir() and "另有 2 個" in summary
+    assert "worktree cleanup --branch worktree-agent-x --discard-ignored" in summary

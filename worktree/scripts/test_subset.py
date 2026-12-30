@@ -207,7 +207,7 @@ def coupled_test_files(texts: dict, roots: tuple, modules: set) -> Optional[list
 
 
 def main(argv: Optional[list] = None) -> int:
-    """本機命令入口：輸入改動路徑（repo 相對），逐行輸出 select_test_files 選中的測試檔。"""
+    """本機命令入口：輸入改動路徑（repo 相對），逐行輸出 select_test_files 與掃描清單選中的測試檔。"""
     import argparse
     import sys
 
@@ -217,10 +217,19 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--depth", type=int, default=TEST_SUBSET_IMPORT_DEPTH, help="匯入遞移層數（預設同閘門）")
     args = parser.parse_args(argv)
     selected = select_test_files(args.paths, args.root, depth=args.depth)
-    for path in selected:
+    scanning = []
+    try:
+        from merge_gate import MANIFEST_PATH, scanning_tests  # merge_gate 匯入本模組，只能在此延後匯入
+
+        scanning = scanning_tests(args.paths, args.root)
+        if not os.path.isfile(os.path.join(args.root, MANIFEST_PATH)):
+            sys.stderr.write(f"WARNING：沒有 {MANIFEST_PATH}，掃描型測試不加選\n")
+    except Exception as exc:  # 清單有誤，或 Python 版本過舊而匯入失敗：參照選檔仍可用，原因寫 stderr
+        sys.stderr.write(f"讀不到掃描型測試清單，下列只含參照選檔：{type(exc).__name__}: {exc}\n")
+    for path in sorted({*selected, *scanning}):
         print(path)
     if not selected:
-        sys.stderr.write("選中 0 個測試檔；合併閘門遇到 0 檔會退回該套件的全套件，不是免跑\n")
+        sys.stderr.write("選中 0 個測試檔（掃描範圍加選者不計）；原本就會選中的套件遇到 0 檔會退回該套件的全套件，不是免跑\n")
     return 0
 
 

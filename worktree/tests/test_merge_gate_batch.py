@@ -239,7 +239,10 @@ class TestCollect:
         with gate.hold("feat/3.3.1-W1-213.8", "main"):
             for n, name in enumerate(names):
                 add_waiter(slots, 900 + n, sleeper(sleepers), name, sha_of(repo, name), repo, **(extra or {}))
-            return gate, gate.collect_batch("feat/3.3.1-W1-213.8", "main")
+            items = gate.collect_batch("feat/3.3.1-W1-213.8", "main")
+            # 離開名額區段時沒有結果的認領會撤除，須在區段內讀
+            self.claims = {p.name: json.loads(p.read_text()) for p in Path(slots).glob("claim-*")}
+            return gate, items
 
     def test_overlapping_branch_is_judged_conflict_e2(self, repo, sleepers, tmp_path):
         gate, items = self.collect(repo, sleepers, tmp_path / "slots")
@@ -250,11 +253,9 @@ class TestCollect:
     def test_claims_written_only_for_included(self, repo, sleepers, tmp_path):
         slots = tmp_path / "slots"
         gate, items = self.collect(repo, sleepers, slots)
-        claims = sorted(p.name for p in slots.glob("claim-*"))
-        assert len(claims) == 2
+        assert len(self.claims) == 2
         for i in items:
-            c = slot_gate.read_sidecar(str(slots), "claim", i.ref["pid"], i.ref["key"])
-            assert c["batch"] == gate.batch_id
+            assert self.claims[f"claim-{i.ref['pid']}-{i.ref['key']}.json"]["batch"] == gate.batch_id
 
     def test_e1_batch_max_one_disables(self, repo, sleepers, tmp_path, monkeypatch):
         monkeypatch.setenv(mg.BATCH_MAX_ENV, "1")
@@ -356,7 +357,7 @@ class TestManagerPaths:
     def test_follower_success_skips_sync_and_three_planes(self, monkeypatch, capsys):
         def boom(*a, **k):
             raise AssertionError("follower 成功路徑不得核對三平面")
-        monkeypatch.setattr(wm, "_verify_three_planes", boom)
+        monkeypatch.setattr(wm, "split_mismatched", boom)
         rc = wm._print_merge_outcome(mc.MergeOutcome(True, commit_sha="abc123", via="批次 b9"), "T")
         out = capsys.readouterr().out
         assert rc == 0 and "批次 b9" in out and "abc123" in out
@@ -437,7 +438,7 @@ class TestSyncRangePerSegment:
         calls = []
         real = mc._sync_shared_checkout
         monkeypatch.setattr(mc, "_sync_shared_checkout",
-                            lambda r, b, o, n: calls.append((o, n)) or real(r, b, o, n))
+                            lambda r, b, o, n, *rest: calls.append((o, n)) or real(r, b, o, n, *rest))
         mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=check,
                             message="Merge feat/t1 (T-feat/t1)",
                             batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"]))
@@ -1022,3 +1023,234 @@ class TestChainGreenReuseRequiresSameMembers:
         checked = self.run_batch(repo)
         assert len(checked) == 1
         assert self.lib_tree(repo, "main") == self.lib_tree(repo, checked[0])
+
+
+class TestLeaderGone:
+    """帶隊行程結束後，隊員的認領與裁決如何處理。"""
+
+    @staticmethod
+    def dead_pid():
+        proc = subprocess.Popen(["true"])
+        proc.wait()
+        return proc.pid
+
+    def collect(self, repo, slots, sleepers, leader_pid, verdict=None):
+        make_branch(repo, "feat/lead", ["lib/f1.txt"])
+        make_branch(repo, "feat/m", ["lib/f2.txt"])
+        gate = gate_for(repo)
+        with gate.hold("feat/lead", "main"):
+            pid, sha = sleeper(sleepers), sha_of(repo, "feat/m")
+            add_waiter(slots, 900, pid, "feat/m", sha, repo)
+            key = gate._content_key("feat/m", sha)
+            slot_gate.write_sidecar(str(slots), "claim", pid, key, {"batch": "b-old", "leader_pid": leader_pid})
+            if verdict:
+                slot_gate.write_sidecar(str(slots), "verdict", pid, key, {"batch": "b-old", "kind": verdict})
+            items = gate.collect_batch("feat/lead", "main")
+            return [i.branch for i in items], slot_gate.read_sidecar(str(slots), "claim", pid, key)
+
+    def test_claim_of_dead_leader_is_taken_over(self, repo, sleepers, tmp_path):
+        import os
+        got, claim = self.collect(repo, tmp_path / "slots", sleepers, self.dead_pid())
+        assert got == ["feat/m"] and claim["leader_pid"] == os.getpid()
+        assert "重新併入" in (repo / ".claude/logs/worktree-merge.log").read_text()
+
+    def test_claim_of_live_leader_is_skipped(self, repo, sleepers, tmp_path):
+        got, claim = self.collect(repo, tmp_path / "slots", sleepers, sleeper(sleepers))
+        assert got == [] and claim["batch"] == "b-old"
+
+    @pytest.mark.parametrize("kind", [mc.KIND_RED, mc.KIND_UNDETERMINED])
+    def test_member_with_unread_verdict_is_not_taken_over(self, repo, sleepers, tmp_path, kind):
+        got, claim = self.collect(repo, tmp_path / "slots", sleepers, self.dead_pid(), verdict=kind)
+        assert got == [] and claim["batch"] == "b-old"
+
+    @pytest.mark.parametrize("sidecar", ["claim", "committing"])
+    @pytest.mark.parametrize("landed", [False, True])
+    def test_member_merges_exactly_once_after_leader_died(self, repo, tmp_path, sidecar, landed):
+        import os
+        slots = tmp_path / "slots"
+        make_branch(repo, "feat/f", ["lib/f1.txt"])
+        gate = gate_for(repo)
+        with gate.hold("feat/f", "main"):
+            gate.queue_extra("feat/f", "main", None)
+            slot_gate.write_sidecar(str(slots), sidecar, os.getpid(), gate._own[0],
+                                    {"batch": "b-old", "leader_pid": self.dead_pid()})
+            if landed:
+                git(repo, "merge", "--no-ff", "-m", "Merge feat/f", "feat/f")
+            out = mc.merge_branch_cas("feat/f", repo=str(repo), batch=gate.batch_hooks("feat/f", "main"))
+        assert out.ok, out.error
+        assert out.via == ("批次 b-old" if landed else "")
+        assert len(merge_subjects(repo)) == 1
+        assert list(slots.glob("claim-*")) + list(slots.glob("committing-*")) == []
+
+    def test_verdict_clears_committing(self, repo, tmp_path):
+        import os
+        slots = tmp_path / "slots"
+        make_branch(repo, "feat/f", ["lib/f1.txt"])
+        gate = gate_for(repo)
+        with gate.hold("feat/f", "main"):
+            gate.queue_extra("feat/f", "main", None)
+            for kind in ("verdict", "committing"):
+                slot_gate.write_sidecar(str(slots), kind, os.getpid(), gate._own[0], {"batch": "b1", "reason": "紅燈"})
+            assert not gate.followed_outcome("feat/f", "main").ok
+        assert list(slots.glob("committing-*")) == []
+
+
+class TestClaimsWithdrawnBeforeRelease:
+    """中止時先釋放名額、之後才退出：沒有結果的認領須在釋放前撤除。"""
+
+    def interrupted(self, repo, sleepers, slots, prepare=lambda gate, items: None):
+        for name, path in (("feat/lead", "lib/f1.txt"), ("feat/a", "lib/f2.txt"), ("feat/b", "lib/f3.txt")):
+            make_branch(repo, name, [path])
+        gate, seen = gate_for(repo), {}
+        gate.on_event = lambda name: seen.setdefault(name, sorted(p.name.split("-")[0] for p in slots.glob("*-*-*.json")
+                                                                 if not p.name.startswith("queue")))
+        with pytest.raises(KeyboardInterrupt):
+            with gate.hold("feat/lead", "main"):
+                for n, name in enumerate(("feat/a", "feat/b")):
+                    add_waiter(slots, 900 + n, sleeper(sleepers), name, sha_of(repo, name), repo)
+                items = gate.collect_batch("feat/lead", "main")
+                assert len(items) == 2
+                prepare(gate, items)
+                raise KeyboardInterrupt("收到 SIGTERM")
+        return items, seen["slot_released"]
+
+    def test_unsettled_claims_are_gone_when_slot_is_released(self, repo, sleepers, tmp_path):
+        assert self.interrupted(repo, sleepers, tmp_path / "slots")[1] == []
+
+    def test_landed_member_keeps_claim(self, repo, sleepers, tmp_path):
+        slots = tmp_path / "slots"
+        items, left = self.interrupted(
+            repo, sleepers, slots, lambda gate, items: git(repo, "merge", "--no-ff", "-m", "Merge feat/a", "feat/a"))
+        assert left == ["claim"]
+        assert slot_gate.read_sidecar(str(slots), "claim", items[0].ref["pid"], items[0].ref["key"])["batch"]
+
+    def test_verdict_and_committing_are_left_alone(self, repo, sleepers, tmp_path):
+        def prepare(gate, items):
+            gate._refuse(items[0], mc.SuiteVerdict(mc.KIND_RED, "紅燈"))
+            assert gate._seize(items[1])
+
+        assert self.interrupted(repo, sleepers, tmp_path / "slots", prepare)[1] == ["claim", "committing", "verdict"]
+
+
+class TestSyncRightAfterEachWrite:
+    """拆批後先寫入的段立即同步，不等整批結束。"""
+
+    def run_batch(self, repo, files=("lib/f1.txt", "lib/f2.txt", "lib/f3.txt", "lib/f4.txt"), before=None, during=None):
+        """四票批次，第四票紅燈而拆批；回傳 (結果, 前段寫入後每次續測當下的 git status)。"""
+        for i, path in enumerate(files, 1):
+            make_branch(repo, f"feat/t{i}", [path])
+        if before:
+            before()
+        base, seen = git(repo, "rev-parse", "main"), []
+
+        def check(commit, ref, old, attempt):
+            if git(repo, "rev-parse", "main") != base:
+                seen.append(git(repo, "status", "--porcelain", "-uno"))
+                if during:
+                    during(len(seen))
+            shown = subprocess.run(["git", "show", f"{commit}:{files[3]}"], capture_output=True, text=True).stdout
+            return mc.CheckResult("feat/t4" not in shown, "紅燈 t4")
+
+        out = mc.merge_branch_cas("feat/t1", repo=str(repo), pre_merge_check=check,
+                                  batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"]))
+        return out, seen
+
+    def test_shared_checkout_is_clean_while_the_rest_is_checked(self, repo):
+        out, seen = self.run_batch(repo)
+        assert out.ok and seen[0] == ""
+        assert out.synced == ["lib/f1.txt", "lib/f2.txt", "lib/f3.txt"] and out.mismatched == []
+
+    @pytest.mark.parametrize("staged", [False, True])
+    def test_edit_by_others_is_kept(self, repo, staged):
+        def edit():
+            (repo / "lib/f2.txt").write_text("mine\n")
+            if staged:
+                git(repo, "add", "lib/f2.txt")
+
+        out, _ = self.run_batch(repo, before=edit)
+        assert (repo / "lib/f2.txt").read_text() == "mine\n" and out.skipped == ["lib/f2.txt"]
+        assert git(repo, "show", ":lib/f2.txt") == ("mine" if staged else "base")
+
+    @pytest.mark.parametrize("path", mc.GATE_RUNTIME_PATHS)
+    def test_segment_with_gate_runtime_is_synced_at_the_end(self, repo, path):
+        path += "x.py" if path.endswith("/") else ""
+        commit_file(repo, path, "base\n", "runtime")
+        out, seen = self.run_batch(repo, files=(path, "lib/f2.txt", "lib/f3.txt", "lib/f4.txt"))
+        assert all(path in status for status in seen) and seen
+        assert out.synced == sorted([path, "lib/f2.txt", "lib/f3.txt"], key=[path, "lib/f2.txt", "lib/f3.txt"].index)
+        assert git(repo, "status", "--porcelain", "-uno") == ""
+
+    def test_lib_tests_do_not_defer(self, repo):
+        commit_file(repo, ".claude/lib/tests/test_x.py", "base\n", "lib tests")
+        out, seen = self.run_batch(
+            repo, files=(".claude/lib/tests/test_x.py", "lib/f2.txt", "lib/f3.txt", "lib/f4.txt"))
+        assert out.ok and seen[0] == ""
+
+    def test_change_list_timeout_defers_and_keeps_the_result(self, repo, monkeypatch):
+        """寫入後查改動清單逾時：合併照樣回報成功，延到整批結束才同步。"""
+        real, base = mc._git_raw, []
+
+        def flaky(args, cwd, input_bytes=None):
+            if base and args[:3] == ["diff-tree", "-r", "--name-only"] and git(repo, "rev-parse", "main") != base[0]:
+                raise subprocess.TimeoutExpired("git", 60)
+            return real(args, cwd, input_bytes)
+
+        monkeypatch.setattr(mc, "_git_raw", flaky)
+        out, seen = self.run_batch(repo, before=lambda: base.append(git(repo, "rev-parse", "main")))
+        assert out.ok and len(merge_subjects(repo)) == 3 and seen[0] != ""
+        assert git(repo, "status", "--porcelain", "-uno") == ""
+
+    def test_interrupt_while_syncing_is_completed_before_leaving(self, repo, monkeypatch):
+        real, lock = mc._git_raw, repo / ".git" / "index.lock"
+
+        def locked(args, cwd, input_bytes=None):
+            proc = real(args, cwd, input_bytes)
+            if args[0] == "update-ref":
+                lock.write_text("")
+            return proc
+
+        def interrupt(_seconds):
+            lock.unlink()
+            raise KeyboardInterrupt("收到 SIGTERM")
+
+        monkeypatch.setattr(mc, "_git_raw", locked)
+        monkeypatch.setattr(mc, "_sleep", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            self.run_batch(repo)
+        assert len(merge_subjects(repo)) == 2 and git(repo, "status", "--porcelain", "-uno") == ""
+
+    def test_deferred_segment_is_synced_when_interrupted(self, repo):
+        commit_file(repo, ".claude/lib/x.py", "base\n", "runtime")
+
+        def interrupt(_count):
+            raise KeyboardInterrupt("收到 SIGTERM")
+
+        with pytest.raises(KeyboardInterrupt):
+            self.run_batch(repo, files=(".claude/lib/x.py", "lib/f2.txt", "lib/f3.txt", "lib/f4.txt"), during=interrupt)
+        assert git(repo, "status", "--porcelain", "-uno") == ""
+
+    @pytest.mark.parametrize("staged", [False, True])
+    def test_later_edit_is_not_reported_as_mismatch(self, repo, staged, capsys):
+        def edit(count):
+            if count == 1:
+                (repo / "lib/f1.txt").write_text("next work\n")
+                if staged:
+                    git(repo, "add", "lib/f1.txt")
+
+        out, _ = self.run_batch(repo, during=edit)
+        wm._print_merge_outcome(out, "T")
+        assert "三平面核對不一致：0 檔" in capsys.readouterr().out
+        assert (repo / "lib/f1.txt").read_text() == "next work\n"
+
+    def test_sync_exception_does_not_stop_the_batch(self, repo, monkeypatch):
+        real, calls = mc._sync_shared_checkout, []
+
+        def flaky(*args):
+            calls.append(args)
+            if len(calls) == 1:
+                raise subprocess.TimeoutExpired("git", 60)
+            return real(*args)
+
+        monkeypatch.setattr(mc, "_sync_shared_checkout", flaky)
+        out, _ = self.run_batch(repo)
+        assert out.ok and len(merge_subjects(repo)) == 3 and len(calls) >= 2

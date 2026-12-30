@@ -44,8 +44,8 @@ main 無新變更，worktree 已是最新。
 
 建立成功。
 
-下一步：
-  cd /path/to/project-1.0.0-W9-002.1
+下一步（留在目前目錄，命令以 git -C 指定 worktree）：
+  git -C /path/to/project-1.0.0-W9-002.1 status
 ```
 
 > 建立完成後會確定性執行一次 `git merge main`（issue #77 決議 A）：共享
@@ -61,7 +61,7 @@ main 無新變更，worktree 已是最新。
 | 分支已存在 | `分支已存在：feat/1.0.0-W9-002.1` | `git branch -d feat/1.0.0-W9-002.1` <!-- rule8-exempt: illustration:CLI 參數、分支名與錯誤訊息的 Ticket ID 格式範例 --> |
 | Worktree 路徑已存在 | `目錄已存在：../ccsession-1.0.0-W9-002.1` | 使用其他 ticket-id 或刪除目錄 <!-- rule8-exempt: illustration:CLI 參數、分支名與錯誤訊息的 Ticket ID 格式範例 --> |
 | base 分支不存在 | `基礎分支不存在：develop` | 確認分支名稱，或省略 --base 使用預設 |
-| merge main 衝突（worktree 已建立） | `[阻擋] 合併 main 發生衝突，worktree 需要人工處理才能安全使用。` | `cd` 進 worktree 手動解衝突後精確 `git add <衝突檔>`，再 `GIT_EDITOR=true git merge --continue`（合併進行中 `bare-commit-guard-hook.py` 於 linked worktree 內同樣拒絕裸 `git commit`），或 `git merge --abort` 放棄本次合併 |
+| merge main 衝突（worktree 已建立） | `[阻擋] 合併 main 發生衝突，worktree 需要人工處理才能安全使用。` | 以 `git -C <worktree>` 解衝突後精確 `git -C <worktree> add <衝突檔>`，再 `GIT_EDITOR=true git -C <worktree> merge --continue`（合併進行中 `bare-commit-guard-hook.py` 於 linked worktree 內同樣拒絕裸 `git commit`），或 `git -C <worktree> merge --abort` 放棄本次合併 |
 | 依賴分支合併衝突（結束碼 1，worktree 已建立） | `[警告] 合併依賴分支失敗：feat/...，請手動處理`，其下列出衝突檔 | 處置同上列；其後的依賴分支不再合併 |
 | 合併逾時後殘留鎖檔 | `殘留鎖檔：<路徑>（<n> 位元組）` | 確認沒有 git 程序在執行後再刪除列出的路徑；`refs/heads` 的鎖會擋住其他票的自動提交 |
 
@@ -161,7 +161,7 @@ $ /worktree status
 | 衝突 | 有文字衝突即中止，列出衝突檔，HEAD 不變，不留 MERGE_HEAD |
 | 提交 | `commit-tree`（親代：舊 main、分支）後，`update-ref refs/heads/main <新> <舊>` CAS |
 | HEAD 被並行推進 | CAS 失敗即以新 HEAD 整段重做（重試預算：前 3 次必做，其後累計等待 5 秒內） |
-| 同步共用 checkout | 僅對「index 與工作區皆等於舊 HEAD」的檔寫入 index 與工作區；其餘列為「未同步」不動；撞 index.lock 同預算重試；最後輸出三平面核對：只有本批分支自己的檔計入「不一致」，批次中他方的檔不一致時標「他線暫態」另列、不計數（判讀見 multi-session-orchestration shared-resources §1） |
+| 同步共用 checkout | 僅對「index 與工作區皆等於舊 HEAD」的檔寫入 index 與工作區；其餘列為「未同步」不動；撞 index.lock 同預算重試；最後輸出三平面核對：只有本批分支自己的檔計入「不一致」，批次中他方的檔不一致時標「他線暫態」另列、不計數（判讀見 multi-session-orchestration shared-resources §1）；批次拆批時每段寫入後立即同步並核對；段內含閘門執行期會載入的檔（`merge_cas.py` 的 `GATE_RUNTIME_PATHS`）時延到整批結束；他人只改執行權限的檔、上層路徑被未追蹤檔擋住的新檔也列為「未同步」 |
 
 檔案清單全程使用 git 的 NUL 分隔輸出，不經 shell 字詞切分。
 
@@ -222,7 +222,21 @@ suites:
 
 skill 被 hooks 或 scripts 使用時加跑對應套件：改動涉及某 skill，且快照內 `.claude/hooks`、`.claude/scripts` 的 .py（1）行首 `from X`／`import X` 匯入該 skill 的頂層模組（skill 根與其 `scripts/` 下的 .py 模組名、帶 `__init__.py` 的套件名；`sys.path.insert` 之後的匯入同樣涵蓋），或（2）非測試檔含 `skills/<名稱>/` 路徑引用（讀 skill 檔案），就加跑 hooks／scripts 套件。未被使用的 skill 只跑自己的套件。通用模組名（如 `constants`）可能多報，只會多跑套件。
 
-skill 被其他 skill 匯入時加跑匯入者的套件：改動落在某 skill 的頂層目錄內（skill 根或其 `scripts/` 下的子目錄，如 `.claude/skills/ticket/ticket_system/`；依路徑判定，套件被刪除或改名時同樣涵蓋），且快照內其他帶 `tests/` 的 skill 有 .py 以行首（含縮排）`from X`／`import X` 匯入該目錄名，就加選該 skill 套件，並印一行 `[合併前測試] 跨 skill 匯入加選套件：skill:<名稱>（匯入 <套件名>）`；該套件沿用上次驗證結果而未實跑時，括號內加註「沿用」。單檔模組（skill 根或其 `scripts/` 下的 `.py`，如 `merge_gate.py`）只在模組名於快照各 skill 頂層唯一時比對，因此其他 skill 以 `sys.path.insert` 匯入的 `from merge_gate import ...` 會加選；各 skill 同名的 `constants.py`、`cli.py` 不會互相加選；已刪除的單檔照樣比對。改動不在頂層模組內（如 `SKILL.md`、`references/` 下的檔）時選擇結果不變。
+skill 被其他 skill 匯入時加跑匯入者的套件：改動落在某 skill 的頂層目錄內（skill 根或其 `scripts/` 下的子目錄，如 `.claude/skills/ticket/ticket_system/`；依路徑判定，套件被刪除或改名時同樣涵蓋），且快照內其他帶 `tests/` 的 skill 有 .py 以行首（含縮排）`from X`／`import X` 匯入該目錄名，就加選該 skill 套件，並印一行 `[合併前測試] 跨 skill 匯入加選套件：skill:<名稱>（匯入 <套件名>）`；該套件沿用上次驗證結果而未實跑時，括號內加註「沿用」。單檔模組（skill 根或其 `scripts/` 下的 `.py`，如 `merge_gate.py`）只在模組名於快照各 skill 頂層唯一時比對，因此其他 skill 以 `sys.path.insert` 匯入的 `from merge_gate import ...` 會加選；各 skill 同名的 `constants.py`、`cli.py` 不會互相加選；已刪除的單檔照樣比對。改動不在頂層模組內（如 `SKILL.md`、`references/` 下的檔）時不因匯入加選；是否因掃描範圍加選見下一節。
+
+#### 掃描型測試清單
+
+何時讀：新增或修改會列舉檔案的測試（例如檢查全部框架文件），或日誌出現「掃描範圍加選」「ScanManifestError」時。
+
+這類測試的原始碼沒有被掃的檔名，匯入與檔名提及都找不到它，所以在 `.claude/config/scan-tests.json` 列出：鍵是測試檔的 repo 相對路徑，值是它掃描的 glob 清單。`**/` 為零或多層目錄，`*` 為單層內任意字元；不支援 `?`、`[]`、`{}`，`**` 後面要接 `/`，路徑不可有開頭或結尾的 `/`。
+
+- 改動落在範圍內：加選該測試檔與它所屬的套件。套件原本就會選中時，先以參照選檔的檔數判定要不要退回全套件，再加入掃描型測試；只因清單才加選的套件只跑清單上的測試檔。
+- 清單檔本身有改動：加選清單內全部測試檔。加選任何一支時，核對清單的 `test_current_scanning_list.py` 也一併執行。
+- 清單有誤（格式、重複的鍵、測試檔不存在或不屬內建套件的收集範圍），或讀不到內建套件的收集範圍（沒有 `tomllib`、某個 `pyproject.toml` 壞掉）：選中的套件退回全套件，並加跑 hooks 全套件，日誌寫明原因。原本免跑的合併：清單無法解析時因判定不了範圍而改跑 hooks 全套件；只是鍵有誤時，改動落在寫出的範圍內才進閘門，其餘照舊免跑。
+- 清單有誤期間，跑到 hooks 全套件的合併都會被核對測試擋下，不是該分支的問題；修好清單即可。
+- 沒有清單檔：不加選，每次合併在 stderr 印 WARNING，免跑的合併也印。
+- 核對內容：每個測試檔都會被執行，每個 glob 都對得到受版控的檔（後者只在框架上游檢查）。沒有安裝 worktree skill 或沒有 `tomllib` 時略過。
+- 使用框架的專案要加自己的測試時，在清單加上項目，並把 `config/scan-tests.json` 列入 `.claude/sync-preserve.yaml`，否則拉取框架更新時可能被覆寫；列入後上游新增的項目要自行併入。
 
 #### 閘門執行細節
 

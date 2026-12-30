@@ -16,7 +16,8 @@ CAS 重試：每次重試依新 HEAD 產生不同的合併 commit。上次驗過
 merge_branch_cas 產生合併 commit 之前取得、update-ref 完成或中止後釋放；窗口因此只剩實際測試時間，
 不含排隊。持有期間以環境標記（slot_gate.export_hold）讓快照內經 run-with-timeout 的套件免重複取得。
 
-測試子集：內建 pytest 套件（hooks／scripts／skill:<名稱>）只跑 select_test_files 選出的測試檔；
+測試子集：內建 pytest 套件（hooks／scripts／skill:<名稱>）只跑 select_test_files 選出的測試檔，
+加上掃描型測試清單（scan_tests.MANIFEST_PATH）中範圍相符者；
 選擇失敗（例外、依賴缺席、逾時、回傳 None）、子集 0 檔、或該套件因 main 定期全套件暫停中（含暫停狀態讀不到）
 時該套件退回全套件，見 plan_test_subsets。定期全套件停用（MERGE_GATE_PERIODIC=0 或 periodic=None）時
 完全不跑子集：子集是以定期全套件為補償控制才成立的放寬，補償不在就沒有放寬。
@@ -41,7 +42,7 @@ import time
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterator, NamedTuple, Optional
+from typing import Callable, Iterable, Iterator, NamedTuple, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))  # .claude/，供 import lib
 from lib import slot_gate, state_write_ledger  # noqa: E402
@@ -60,6 +61,10 @@ try:
         _read_text, build_reverse_imports, coupled_test_files, select_test_files,
     )
     from .test_subset import scan_sources as _scan_sources
+    from .scan_tests import (  # noqa: F401  重新匯出
+        CHECK_TEST, MANIFEST_PATH, ScanManifestError, glob_to_regex, matching_paths, parse_manifest, read_manifest,
+        tests_scanning,
+    )
     from .gate_common import (  # noqa: F401  重新匯出
         HANG_RC, HANG_STATUS, SNAPSHOT_DIR, SNAPSHOT_PREFIX, SUITE_FLUTTER, SUITE_HOOKS,
         SUITE_SCRIPTS, SUITE_SKILL_PREFIX, SUITE_TIMEOUT_SECONDS, Declaration, PeriodicStateError,
@@ -108,6 +113,10 @@ except ImportError:
         _read_text, build_reverse_imports, coupled_test_files, select_test_files,
     )
     from test_subset import scan_sources as _scan_sources
+    from scan_tests import (  # noqa: F401  重新匯出
+        CHECK_TEST, MANIFEST_PATH, ScanManifestError, glob_to_regex, matching_paths, parse_manifest, read_manifest,
+        tests_scanning,
+    )
     from gate_common import (  # noqa: F401  重新匯出
         HANG_RC, HANG_STATUS, SNAPSHOT_DIR, SNAPSHOT_PREFIX, SUITE_FLUTTER, SUITE_HOOKS,
         SUITE_SCRIPTS, SUITE_SKILL_PREFIX, SUITE_TIMEOUT_SECONDS, Declaration, PeriodicStateError,
@@ -379,22 +388,7 @@ RETRY_REUSE_EXEMPT_GLOBS = (
 )
 
 
-def _glob_to_regex(glob: str) -> "re.Pattern":
-    out, i = [], 0
-    while i < len(glob):
-        if glob.startswith("**/", i):
-            out.append("(?:.+/)?")
-            i += 3
-        elif glob[i] == "*":
-            out.append("[^/]*")
-            i += 1
-        else:
-            out.append(re.escape(glob[i]))
-            i += 1
-    return re.compile("^" + "".join(out) + "$")
-
-
-_EXEMPT_PATTERNS = tuple(_glob_to_regex(g) for g in RETRY_REUSE_EXEMPT_GLOBS)
+_EXEMPT_PATTERNS = tuple(glob_to_regex(g) for g in RETRY_REUSE_EXEMPT_GLOBS)
 
 
 def is_reuse_exempt(path: str) -> bool:
@@ -679,6 +673,24 @@ def has_flutter_marker(repo: str, ref: str) -> bool:
     return proc.returncode != 0 or bool(proc.stdout.strip())
 
 
+def _scanned_paths_at(repo: str, commit: str, paths: list) -> set:
+    """paths 中落在 commit 的掃描清單範圍內者（建立快照前判定要不要進閘門）；清單讀不出來時視為全部。"""
+    if not paths:
+        return set()
+    listed = _git(["ls-tree", "--name-only", commit, "--", MANIFEST_PATH], repo)
+    if listed.returncode == 0 and not listed.stdout.strip():
+        return set()
+    shown = _git(["show", f"{commit}:{MANIFEST_PATH}"], repo)
+    try:
+        if shown.returncode != 0:
+            raise ScanManifestError(f"{MANIFEST_PATH} 讀取失敗：{shown.stderr.decode('utf-8', 'replace').strip()}")
+        manifest = parse_manifest(shown.stdout.decode("utf-8"))
+    except (ScanManifestError, UnicodeDecodeError) as exc:
+        print(f"[合併前測試] WARNING：{exc}；無法判定掃描範圍，不免跑")
+        return set(paths)
+    return {path for globs in manifest.values() for path in matching_paths(globs, paths)}
+
+
 def needs_gate(changed_paths: list, decl: Declaration = None, flutter: bool = True) -> bool:
     """改動是否可能落在任何全套件範圍內（用於決定是否值得建立快照）。"""
     return any(_in_any_suite_scope(p, decl, flutter) for p in changed_paths if not is_reuse_exempt(p))
@@ -727,13 +739,55 @@ def _suite_scope_files(suite_decl: dict, paths: list) -> list:
             and (pattern is None or pattern.search(p))]
 
 
-def select_suites(changed_paths: list, root: str, base_decl=BASE_UNKNOWN, narrow_lib: bool = False) -> list:
+def _builtin_suites(root: str) -> list:
+    """快照內的內建 pytest 套件；不讀專案宣告，沒有 pyyaml 的命令入口也能用。"""
+    suites = [s for s, sub in ((SUITE_HOOKS, "hooks"), (SUITE_SCRIPTS, "scripts"))
+              if os.path.isdir(os.path.join(root, ".claude", sub))]
+    return suites + [f"{SUITE_SKILL_PREFIX}{n}" for n in _skill_names(root) if _skill_has_tests(root, n)]
+
+
+def scan_manifest(root: str) -> dict:
+    """讀清單並確認每個鍵都是內建套件會收集的測試檔；不符即拋 ScanManifestError。"""
+    manifest = read_manifest(root)
+    if not manifest:
+        return {}
+    try:
+        roots = tuple(prefix for suite in _builtin_suites(root) for prefix in _suite_roots(suite, root))
+    except (ImportError, OSError, ValueError) as exc:  # 沒有 tomllib，或某個套件的 pyproject.toml 壞掉
+        raise ScanManifestError(f"讀不到內建套件的收集範圍，無法核對 {MANIFEST_PATH}：{type(exc).__name__}: {exc}") from exc
+    for path in manifest:
+        if not (_is_test_file(path) and path.startswith(roots) and os.path.isfile(os.path.join(root, path))):
+            raise ScanManifestError(f"{MANIFEST_PATH} 的 {path} 不是內建套件會執行的測試檔（不存在，或不在收集範圍）")
+    return manifest
+
+
+def scanning_tests(changed_paths: list, root: str) -> list:
+    """依清單加選的掃描型測試檔（repo 相對路徑，排序）；有加選或清單檔有改動時含 CHECK_TEST（存在時）。"""
+    paths = [p for p in changed_paths if not is_reuse_exempt(p)]
+    found = tests_scanning(scan_manifest(root), paths)
+    if (found or MANIFEST_PATH in paths) and os.path.isfile(os.path.join(root, CHECK_TEST)):
+        found = sorted({*found, CHECK_TEST})
+    return found
+
+
+def _scanning_suites(changed_paths: list, root: str) -> set:
+    """掃描型測試檔所屬的套件；清單讀不出來時選 hooks 套件，由 plan_test_subsets 退回全套件並記錄。"""
+    try:
+        found = scanning_tests(changed_paths, root)
+    except ScanManifestError:
+        return {SUITE_HOOKS} & set(_builtin_suites(root))
+    return {s for s in _builtin_suites(root) if suite_test_subset(s, root, found)} if found else set()
+
+
+def select_suites(changed_paths: list, root: str, base_decl=BASE_UNKNOWN, narrow_lib: bool = False,
+                  include_scanning: bool = True) -> list:
     """依改動路徑決定套件範圍（root 為合併 commit 的快照，供掃描 skill）。對應表見 SKILL.md。
 
     套件識別：flutter／hooks／scripts／skill:<名稱>。回傳順序固定，空清單表示免跑。
     base_decl：合併基準的宣告（見 load_base_declaration）；宣告檔被改動時據此加選執行面有變的套件。
     narrow_lib：lib 改動只加選看得出用到被改模組的 skill。會漏選看不出的間接使用，須有 main 定期
     全套件補償才可開啟；定期全套件自身的判定（二分、解除暫停）不得開啟。預設匯入 lib 者全選。
+    include_scanning：False 時不計因掃描範圍加選的套件，供 _scan_only_suites 比對。
     """
     decl = load_declaration(root)
     paths = [p for p in changed_paths if not is_reuse_exempt(p)]
@@ -765,9 +819,16 @@ def select_suites(changed_paths: list, root: str, base_decl=BASE_UNKNOWN, narrow
         if touched_skills:
             want |= _consumer_suites(root, touched_skills)  # hooks／scripts 匯入該 skill 時加跑
             want.update(cross_skill_importers(paths, root))  # 其他 skill 匯入改動的頂層模組時加跑
+    if include_scanning and paths:
+        want |= _scanning_suites(paths, root)
     declared = [n for n in (decl or {}) if n in want]  # 宣告順序在前，與內建 flutter 居首一致
     head = declared + [s for s in (SUITE_FLUTTER, SUITE_HOOKS, SUITE_SCRIPTS) if s in want and s not in declared]
     return head + sorted(s for s in want if s.startswith(SUITE_SKILL_PREFIX))
+
+
+def _scan_only_suites(suites: list, changed_paths: list, root: str, base_decl, narrow_lib: bool) -> set:
+    """suites 中只因掃描範圍而加選的套件：沒有清單時不會執行，只跑掃描型測試即可。"""
+    return set(suites) - set(select_suites(changed_paths, root, base_decl, narrow_lib, include_scanning=False))
 
 
 def existing_changed_files(suite: str, decl: Declaration, paths: list, root: str) -> Optional[list]:
@@ -1375,6 +1436,12 @@ def _env_error_suites(periodic) -> dict:
     return fetch() if fetch is not None else {}
 
 
+def _leader_gone(record: dict) -> bool:
+    """旁置檔（claim／committing）記的帶隊行程確定已不存在；沒有有效 pid 時視為還在。"""
+    pid = record.get("leader_pid")
+    return isinstance(pid, int) and pid > 0 and slot_gate._pid_gone(pid)
+
+
 class MergeGate:
     """可掛到 merge_branch_cas(pre_merge_check=...) 的檢查物件；持有跨重試的驗證狀態。
 
@@ -1401,6 +1468,7 @@ class MergeGate:
         self._own: Optional[tuple] = None  # (內容鍵, 本票分支 sha)：follower 讀認領與裁決用
         self._message: Optional[str] = None  # 本票合併訊息（batch_hooks 登記）
         self._branch: Optional[str] = None  # 本票分支名（queue_extra、batch_hooks 登記）：未判定訊息與連續次數用
+        self._claimed: list = []  # 本行程帶隊時認領的 (BatchItem, target)；釋放名額前據此撤除未處理的認領
         self.batch_id = ""  # 本票所屬批次（領導者組成批次或被認領時才有值）
 
     # ----- 批次合併：排隊欄位、候選組成、follower 端判定 -----
@@ -1466,12 +1534,18 @@ class MergeGate:
         if sha is None or sha != waiter["branch_sha"]:
             return None
         key = self._content_key(waiter["branch"], sha)
-        if slot_gate.read_sidecar(directory, "claim", pid, key) is not None:
-            return None
+        claim = slot_gate.read_sidecar(directory, "claim", pid, key)
+        if claim is not None and not _leader_gone(claim):
+            return None  # 帶隊行程還在；已中止者留下的認領視為無效，由本批的認領覆寫
+        if slot_gate.read_sidecar(directory, "verdict", pid, key) is not None:
+            return None  # 前一批已有裁決，隊員還沒讀到：帶隊行程正常結束後同樣不在，不可重新併入
         files = self._changed_files(waiter["branch"], base)
         if not files or DECLARATION_PATH in files or taken.intersection(files):
             return None
         taken.update(files)
+        if claim is not None:  # 改動檔為空（已落地）者在上面已略過
+            _emit_result(self.repo, f"{GATE_LINE_PREFIX} 批次｜{waiter['branch']} 原批次 {claim.get('batch', '')} 的"
+                                    f"帶隊行程（pid {claim.get('leader_pid')}）已不存在，重新併入")
         return BatchItem(waiter["branch"], sha, waiter["message"],
                          {"pid": pid, "key": key, "name": waiter["name"], "files": files})
 
@@ -1502,6 +1576,7 @@ class MergeGate:
         if not items:
             return []
         self.batch_id = f"b{os.getpid()}-{int(time.time())}"
+        self._claimed = [(item, base) for item in items]
         for item in items:
             slot_gate.write_sidecar(directory, "claim", item.ref["pid"], item.ref["key"],
                                     {"batch": self.batch_id, "leader_pid": os.getpid()})
@@ -1509,6 +1584,28 @@ class MergeGate:
         _emit_result(self.repo, f"{GATE_LINE_PREFIX} 批次｜batch {self.batch_id}｜領導 {branch}｜成員 "
                                 f"{', '.join(i.branch for i in items)}")
         return items
+
+    def _withdraw_unsettled_claims(self) -> None:
+        """釋放名額前撤除本批沒有結果的認領：中止時本行程還沒退出，下一批只看 pid 會照舊跳過隊員。
+
+        已有裁決、正在寫入（檔名已是 committing）、已寫入 target 者不動，隊員要靠它標明批次來源。
+        失敗只警告：認領留著時，本行程退出後由 _candidate 的 _leader_gone 判定處理。
+        """
+        directory = slot_gate.slot_dir()
+        for item, base in self._claimed:
+            pid, key = item.ref["pid"], item.ref["key"]
+            try:
+                claim = slot_gate.read_sidecar(directory, "claim", pid, key)
+                if claim is None or claim.get("batch") != self.batch_id:
+                    continue
+                if slot_gate.read_sidecar(directory, "verdict", pid, key) is not None:
+                    continue
+                landed = _git(["merge-base", "--is-ancestor", item.branch_sha, f"refs/heads/{base}"], self.repo)
+                if landed.returncode == 1:
+                    slot_gate.remove_sidecar(directory, "claim", pid, key)
+            except (OSError, subprocess.SubprocessError) as exc:
+                sys.stderr.write(f"merge-gate: 撤除 {item.branch} 的認領失敗：{exc}\n")
+        self._claimed = []
 
     def _reestimate(self, paths: set) -> None:
         """整批只持一個名額：預估改為候選改動檔聯集的套件耗時加總。"""
@@ -1538,6 +1635,10 @@ class MergeGate:
         key, sha = self._own
         directory = slot_gate.slot_dir()
         claim = slot_gate.read_sidecar(directory, "claim", os.getpid(), key)
+        if claim is None:
+            committing = slot_gate.read_sidecar(directory, "committing", os.getpid(), key)
+            if committing is not None and _leader_gone(committing):  # 帶隊行程在寫入前後中止，沒有歸還認領
+                claim = committing
         if not require_claim:
             claim = self._withdraw_claim(directory, key, claim)
         if require_claim and claim is None:
@@ -1545,6 +1646,7 @@ class MergeGate:
         if _git(["merge-base", "--is-ancestor", sha, f"refs/heads/{base}"], self.repo).returncode != 0:
             return None
         slot_gate.remove_sidecar(directory, "claim", os.getpid(), key)
+        slot_gate.remove_sidecar(directory, "committing", os.getpid(), key)
         if claim:
             self.batch_id = str(claim.get("batch", ""))
         via = f"批次 {self.batch_id}" if claim else "未經本閘門"
@@ -1586,6 +1688,7 @@ class MergeGate:
             self.batch_id = str(verdict.get("batch", ""))
             slot_gate.remove_sidecar(directory, "verdict", os.getpid(), key)
             slot_gate.remove_sidecar(directory, "claim", os.getpid(), key)
+            slot_gate.remove_sidecar(directory, "committing", os.getpid(), key)
             return MergeOutcome(False, str(verdict.get("reason", "批次紅燈")), via=f"批次 {self.batch_id}",
                                 kind=str(verdict.get("kind") or KIND_RED),  # 舊行程寫的裁決檔沒有 kind
                                 cause=str(verdict.get("cause") or CAUSE_OTHER))
@@ -1593,6 +1696,7 @@ class MergeGate:
         if landed is not None:
             return landed
         slot_gate.remove_sidecar(directory, "claim", os.getpid(), key)  # 領導者未寫入本票：自己單跑
+        slot_gate.remove_sidecar(directory, "committing", os.getpid(), key)
         return None
 
     def _refuse(self, item: BatchItem, verdict: SuiteVerdict) -> None:
@@ -1781,7 +1885,10 @@ class MergeGate:
                     yield
             finally:
                 self._held = None
-                held.release()
+                try:
+                    self._withdraw_unsettled_claims()
+                finally:
+                    held.release()
                 self.on_event("slot_released")
 
     def _queued_branch_landed(self, base: str) -> Optional[str]:
@@ -1858,8 +1965,11 @@ class MergeGate:
             return CheckResult(False, "無法計算合併改動範圍")
         warn_on_range(self.repo, expected_old, commit)  # 接行偵測：預設只警告，不影響結果
         flutter = has_flutter_marker(self.repo, commit)
-        _warn_unmapped(paths, decl, flutter)
-        if not needs_gate(paths, decl, flutter):
+        if _git(["cat-file", "-e", f"{commit}:{MANIFEST_PATH}"], self.repo).returncode != 0:
+            sys.stderr.write(f"merge-gate: WARNING：沒有 {MANIFEST_PATH}，掃描型測試不加選\n")
+        scanned = _scanned_paths_at(self.repo, commit, unmapped_paths(paths, decl, flutter))
+        _warn_unmapped([p for p in paths if p not in scanned], decl, flutter)
+        if not scanned and not needs_gate(paths, decl, flutter):
             print("[合併前測試] 改動不在任何全套件範圍內，免跑")
             return CheckResult(True)
         base_decl = load_base_declaration(self.repo, expected_old)
@@ -1872,6 +1982,10 @@ class MergeGate:
                                    f"；專案自有測試改在 {DECLARATION_PATH} 宣告套件"
                                    "（會取代內建 Flutter 對應，見 references/subcommands.md〈專案宣告（merge-gate.yaml）〉）")
             suites = select_suites(paths, snap, base_decl, self.narrow_lib)
+            if scanned and not suites:  # 範圍相符卻沒有可執行的套件：照原本的方式提示，不得默默放行
+                _warn_unmapped(paths, decl, flutter)
+                print("[合併前測試] 改動不在任何全套件範圍內，免跑")
+                return CheckResult(True)
             forced, hits = self._blocked_hits(suites)
             stuck_forced, stuck = self._undetermined_hits(suites)
             skipped_forced, skipped = self._skipped_hits(suites)
@@ -1909,7 +2023,8 @@ class MergeGate:
                     full_only = {s: "套件暫停中" if s in hits else "套件未判定中" if s in stuck
                                  else "套件未執行中" if s in skipped else "套件環境錯誤中" if s in env_failed
                                  else "暫停狀態不明" for s in forced}
-                subsets = plan_test_subsets(paths, snap, todo, self.repo, self.test_selector, full_only)
+                scan_only = _scan_only_suites(suites, paths, snap, base_decl, self.narrow_lib)
+                subsets = plan_test_subsets(paths, snap, todo, self.repo, self.test_selector, full_only, scan_only)
             offset = ledger_offset(self.repo)  # 須早於快照：之後的寫入才都落在起點之後
             state_before = state_snapshot(self.repo)
             greens: list = []  # 本輪綠燈的套件；狀態比對無違規後才記為已驗證
@@ -2194,11 +2309,12 @@ def _coupled_subset(suite: str, paths: list, snap: str) -> list:
 
 def plan_test_subsets(paths: list, snap: str, suites: list, log_root: str,
                       selector: Optional[Callable[[list, str], Optional[list]]] = None,
-                      full_only: Optional[dict] = None) -> dict:
+                      full_only: Optional[dict] = None, scan_only: Iterable = ()) -> dict:
     """為可跑子集的套件決定測試檔；回傳 {套件: 測試檔（repo 相對）}，不在其中的套件跑全套件。
 
     full_only：{套件: 理由}，一律跑全套件者（main 定期全套件暫停中、或暫停狀態讀不到）；
     暫停的放行條件是全套件綠燈，子集綠燈不足以證明暫停原因已排除。
+    scan_only：只因掃描範圍加選的套件，只跑掃描型測試；其餘套件以加選前的檔數判定 0 檔並退回全套件。
     每個可跑子集的套件在 stdout 與 worktree-merge.log 寫一行：選中檔數，或退回全套件與理由。
     """
     decl = load_declaration(snap)
@@ -2214,15 +2330,23 @@ def plan_test_subsets(paths: list, snap: str, suites: list, log_root: str,
     if not eligible:
         return {}
     selected, failure = _run_selector(selector or _select_with_cache, paths, snap)
+    scanning, scan_failure = _run_selector(scanning_tests, paths, snap)
+    failure = failure or scan_failure
     plan = {}
     for suite in eligible:
         files, note, how = [], failure, ""
-        if not failure:
+        if not failure and suite in scan_only:
+            files, how = suite_test_subset(suite, snap, scanning), "（只因掃描範圍加選，只跑掃描型測試）"
+            note = "" if files else "子集 0 檔"
+        elif not failure:
             try:
                 files = suite_test_subset(suite, snap, selected)
                 if not files:
                     files, how = _coupled_subset(suite, paths, snap), "（子集 0 檔，改跑耦合測試檔）"
                 note = "" if files else "子集 0 檔"
+                added = sorted(set(suite_test_subset(suite, snap, scanning)) - set(files)) if files else []
+                if added:
+                    files, how = sorted([*files, *added]), f"{how}（含掃描範圍加選 {len(added)} 檔）"
             except Exception as exc:  # pyproject 讀取或耦合掃描失敗等：只影響此套件，退回全套件並記錄
                 note = f"套件收集範圍或耦合掃描失敗：{type(exc).__name__}: {exc}"
         if note:

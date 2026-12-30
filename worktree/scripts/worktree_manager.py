@@ -33,7 +33,7 @@ try:
     from .messages import MergeMessages, CleanupMessages, CommonMessages, CreateMessages
     from .framework_copy import FrameworkCompareUnavailable, copy_framework
     from .merge_cas import (
-        CheckResult, MergeOutcome, PreMergeCheck, _git_out, _verify_three_planes, merge_branch_cas,
+        CheckResult, MergeOutcome, PreMergeCheck, _git_out, merge_branch_cas, split_mismatched,
         precheck_merge_conflict, resolve_main_checkout_root,
     )
     from .merge_gate import (
@@ -56,7 +56,7 @@ except ImportError:
     from messages import MergeMessages, CleanupMessages, CommonMessages, CreateMessages
     from framework_copy import FrameworkCompareUnavailable, copy_framework
     from merge_cas import (
-        CheckResult, MergeOutcome, PreMergeCheck, _git_out, _verify_three_planes, merge_branch_cas,
+        CheckResult, MergeOutcome, PreMergeCheck, _git_out, merge_branch_cas, split_mismatched,
         precheck_merge_conflict, resolve_main_checkout_root,
     )
     from merge_gate import (
@@ -453,8 +453,8 @@ def _cmd_create_print_success(
     print()
     print("建立成功。")
     print()
-    print("下一步：")
-    print(f"  cd {worktree_path}")
+    print("下一步（留在目前目錄，命令以 git -C 指定 worktree）：")
+    print(f"  git -C {worktree_path} status")
 
 
 def _find_ticket_file(ticket_id: str) -> Optional[str]:
@@ -629,7 +629,7 @@ def _merge_main_baseline(worktree_path: str, base: str) -> bool:
             worktree_path=worktree_path,
         ))
         if merging:
-            print(CreateMessages.MERGE_INCOMPLETE)
+            print(CreateMessages.MERGE_INCOMPLETE.format(worktree_path=worktree_path))
     _print_leftover_locks(worktree_path)
     return False
 
@@ -698,7 +698,7 @@ def _report_dependency_merge_failure(branch: str, worktree_path: str, error: str
         print("衝突詳情：\n" + "\n".join(conflicts))
     elif merging:
         print(error or CreateMessages.GIT_NO_OUTPUT)
-        print(CreateMessages.MERGE_INCOMPLETE)
+        print(CreateMessages.MERGE_INCOMPLETE.format(worktree_path=worktree_path))
     else:
         print(error or CreateMessages.GIT_NO_OUTPUT)
     if merging:
@@ -1673,7 +1673,7 @@ def _print_merge_outcome(outcome: MergeOutcome, cleanup_args: str) -> int:
         print(_BATCH_LANDED.format(via=outcome.via, commit=outcome.commit_sha))
         print(MergeMessages.MERGE_SUCCESS.format(cleanup_args=cleanup_args))
         return 0
-    bad, transient = _verify_three_planes(_main_root(), outcome.synced, outcome.commit_sha, outcome.own_files)
+    bad, transient = split_mismatched(outcome.mismatched, outcome.own_files)  # 核對在同步後立即做，這裡只印
     print(MergeMessages.CAS_RESULT.format(
         commit=outcome.commit_sha, attempts=outcome.attempts, synced=len(outcome.synced), bad=len(bad)))
     for path in outcome.skipped:
@@ -1790,6 +1790,7 @@ _CLEANUP_REEXPORTS = frozenset({
     "_lock_not_removable_reason",
     "_lock_pid",
     "_loss_report",
+    "_remove_judged",
     "_main_checkout_not_removable_reason",
     "_parent_pid",
     "_parse_worktree_lock",
@@ -1864,7 +1865,7 @@ def main():
     )
     create_parser.add_argument(
         "ticket_id",
-        help="Ticket ID (格式：<version>-W<wave>-<seq>)"
+        help="Ticket ID (格式：<標籤>-<流水號>，舊票為 <版本>-W<波次>-<序號>)"
     )
     create_parser.add_argument(
         "--base",
@@ -1896,7 +1897,7 @@ def main():
     merge_parser.add_argument(
         "ticket_id",
         nargs="?",
-        help="Ticket ID (格式：<version>-W<wave>-<seq>)；與 --branch 擇一"
+        help="Ticket ID (格式：<標籤>-<流水號>，舊票為 <版本>-W<波次>-<序號>)；與 --branch 擇一"
     )
     merge_parser.add_argument(
         "--branch",

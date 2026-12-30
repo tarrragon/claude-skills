@@ -22,7 +22,7 @@ try:
         BRANCH_FORCE_DELETE_FLAG, CLEANUP_OUTPUT_WIDTH, DEFAULT_BASE_BRANCH, TICKET_COMPLETED_STATUS,
     )
     from .messages import CleanupMessages
-    from .ignored_loss import IgnoredFilesUnavailable, removal_findings
+    from .ignored_loss import IgnoredFilesUnavailable, brief_names, removal_findings
     from .merge_gate import _pid_is_dead, emit_gate_line
     from .merge_cas import resolve_main_checkout_root
     from .xcode_derived_data import remove_derived_data_for
@@ -38,7 +38,7 @@ except ImportError:
         BRANCH_FORCE_DELETE_FLAG, CLEANUP_OUTPUT_WIDTH, DEFAULT_BASE_BRANCH, TICKET_COMPLETED_STATUS,
     )
     from messages import CleanupMessages
-    from ignored_loss import IgnoredFilesUnavailable, removal_findings
+    from ignored_loss import IgnoredFilesUnavailable, brief_names, removal_findings
     from merge_gate import _pid_is_dead, emit_gate_line
     from merge_cas import resolve_main_checkout_root
     from xcode_derived_data import remove_derived_data_for
@@ -370,8 +370,9 @@ def _delete_branch(branch: str) -> tuple[bool, str]:
 
 def _branch_delete_failure_message(branch: str, error: str) -> str:
     """刪分支失敗訊息；只有未併入 base 的分支才建議強制刪除。"""
-    # git 的 hint 行本身會建議 git branch -D，不轉印
-    detail = "\n".join(line for line in error.splitlines() if not line.startswith("hint:"))
+    # git 會建議強制刪除：新版以 hint: 開頭，git 2.39.5 的同一段沒有前綴；兩種都不轉印
+    detail = "\n".join(line for line in error.splitlines()
+                       if not line.startswith("hint:") and "git branch -D" not in line)
     if BRANCH_LOCK_MARKER in error:
         return CleanupMessages.BRANCH_LOCKED.format(branch=branch, error=detail)
     if _is_branch_merged_to_base(branch):
@@ -533,6 +534,10 @@ def _cleanup_verify_all_gates(
     in_use = None if unlock else _dispatch_not_removable_reason(path, branch, ticket_id)
     if in_use:
         print(CleanupMessages.IN_USE_REJECTED.format(reason=in_use))
+        lock = _inspect_lock(path, branch)
+        if lock.reason is not None:
+            print(CleanupMessages.IN_USE_LOCK_NOTE.format(
+                reason=lock.reason or "（無原因）", holder=_lock_holder_alive(lock.reason)))
         return 1
 
     # M2 修復：拆分 Level 2/3 驗證邏輯
@@ -723,17 +728,20 @@ def _disposable_notice(findings) -> str:
         count=len(findings.disposable), names="、".join(findings.disposable))
 
 
-def _loss_report(worktree_path: str) -> tuple[list[str], str]:
-    """自動路徑用：(不可清理由, 照刪檔的一行；沒有為空字串)。"""
+def _loss_report(worktree: dict, next_step: bool = False) -> tuple[list[str], str]:
+    """自動路徑用：(不可清理由, 照刪檔的一行；沒有為空字串)。next_step：理由附上處置命令。"""
     try:
-        findings = _find_losses(worktree_path)
+        findings = _find_losses(worktree.get("path", ""))
     except IgnoredFilesUnavailable as exc:
         return [CleanupMessages.NOT_REMOVABLE_IGNORED_UNAVAILABLE.format(reason=exc)], ""
     reasons = [
         CleanupMessages.NOT_REMOVABLE_LOSS.format(
-            count=len(item.files), label=item.label, names="、".join(item.files[:5]))
+            count=len(item.files), label=item.label, names=brief_names(item.files))
         for item in findings.blockers
     ]
+    if reasons and next_step:
+        target = _cleanup_target_arg(_extract_ticket_id_from_worktree(worktree) or worktree.get("branch", ""))
+        reasons[-1] += CleanupMessages.LOSS_NEXT_STEP.format(target=target)
     return reasons, _disposable_notice(findings)
 
 
@@ -762,8 +770,10 @@ def _cleanup_check_losses(worktree_path: str, discard_ignored: bool) -> bool:
     return True
 
 
-def not_removable_reasons(worktree: dict) -> list[str]:
+def not_removable_reasons(worktree: dict, next_step: bool = False) -> list[str]:
     """worktree 不可自動清理的理由；空清單表示可清。
+
+    next_step：會遺失檔案的理由附上處置命令。掃描不附，掃描對不可清者不給清理指令。
 
     掃描、--merged、--if-removable 是否可清都只由本函式判定。
     """
@@ -781,7 +791,7 @@ def not_removable_reasons(worktree: dict) -> list[str]:
     ]
     found = [reason for reason in reasons if reason]
     # 要走訪檔案，只在其他理由都沒有時才查
-    return found or _loss_report(path)[0]
+    return found or _loss_report(worktree, next_step)[0]
 
 
 def _gate_category(worktree: dict) -> tuple[str, "int | str | None"]:
@@ -916,14 +926,17 @@ def _cleanup_scan_all() -> int:
     return 0
 
 
-def _print_merged_plan(removable: list[dict], skipped: list[tuple]) -> None:
-    """執行前先印出將清除與略過的清單。"""
+def _print_merged_plan(removable: list[dict], skipped: list[tuple]) -> dict:
+    """執行前先印出將清除與略過的清單；回傳 {worktree 路徑: 已印出的自用檔說明}。"""
+    printed = {}
     print(CleanupMessages.MERGED_REMOVE_HEADER)
     for wt in removable:
         print(f"  - {_extract_ticket_id_from_worktree(wt)} ({wt['branch']})  {wt['path']}")
-        notice = _loss_report(wt["path"])[1]
-        if notice:
-            print(f"      {notice}")
+        reasons, notice = _loss_report(wt, next_step=True)
+        printed[wt["path"]] = notice
+        for line in [*reasons, notice]:
+            if line:
+                print(f"      {line}")
     if not removable:
         print(CleanupMessages.MERGED_NONE)
     print(CleanupMessages.MERGED_SKIP_HEADER)
@@ -932,17 +945,34 @@ def _print_merged_plan(removable: list[dict], skipped: list[tuple]) -> None:
         print(f"  - {name}  [{CleanupMessages.REASON_SEPARATOR.join(reasons)}]")
     if not skipped:
         print(CleanupMessages.MERGED_NONE)
+    return printed
+
+
+def _remove_judged(worktree: dict, printed_notice: str = "") -> int:
+    """移除已判定可清的 worktree；移除前再走訪一次，其間出現會遺失的檔或讀不到時略過並回 0。
+
+    printed_notice：計畫階段已印過的自用檔說明；內容相同時不重複印。
+    """
+    reasons, notice = _loss_report(worktree, next_step=True)
+    if reasons:
+        name = _extract_ticket_id_from_worktree(worktree) or worktree["branch"]
+        print(CleanupMessages.SKIPPED_BEFORE_REMOVE.format(
+            name=name, reasons=CleanupMessages.REASON_SEPARATOR.join(reasons)))
+        return 0
+    if notice and notice != printed_notice:
+        print(notice)
+    return _cleanup_execute_and_report(worktree["path"], worktree["branch"])
 
 
 def cmd_cleanup_merged() -> int:
     """--merged：清除全部可清的 worktree。任一移除失敗回 1，其餘照常處理。"""
     judged = [
-        (wt, not_removable_reasons(wt))
+        (wt, not_removable_reasons(wt, next_step=True))
         for wt in _cleanup_filter_feature_worktrees(get_worktree_list())
     ]
     removable = [wt for wt, reasons in judged if not reasons]
-    _print_merged_plan(removable, [(wt, reasons) for wt, reasons in judged if reasons])
-    exit_codes = [_cleanup_execute_and_report(wt["path"], wt["branch"]) for wt in removable]
+    printed = _print_merged_plan(removable, [(wt, reasons) for wt, reasons in judged if reasons])
+    exit_codes = [_remove_judged(wt, printed.get(wt["path"], "")) for wt in removable]
     return 1 if any(exit_codes) else 0
 
 
@@ -951,14 +981,11 @@ def cmd_cleanup_if_removable(ticket_id: str) -> int:
     worktree = _find_target_worktree(get_worktree_list(), ticket_id)
     if worktree is None:
         return 0
-    reasons = not_removable_reasons(worktree)
+    reasons = not_removable_reasons(worktree, next_step=True)
     if reasons:
         print(CleanupMessages.SKIPPED.format(reasons=CleanupMessages.REASON_SEPARATOR.join(reasons)))
         return 0
-    notice = _loss_report(worktree["path"])[1]
-    if notice:
-        print(notice)
-    return _cleanup_execute_and_report(worktree["path"], worktree["branch"])
+    return _remove_judged(worktree)
 
 
 def _cleanup_find_by_branch(branch: str) -> Optional[dict]:
