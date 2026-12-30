@@ -2,6 +2,10 @@
 
 新到舊。版號有三個住址，bump 時必須一起動：本檔最上方的 `**Version**:` 條目、`SKILL.md` frontmatter 的 `metadata.version`、`pyproject.toml` 的 `project.version`。三者相等由 `tests/test_cli.py::test_three_version_addresses_agree` 斷言，漏動任何一處測試即紅並印出三個值。（`uv.lock` 也帶版號，但由 uv 依 `pyproject.toml` 自動重算，不是人工住址。）規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.30.5（2026-12-30）— 本版變更：
+
+- **公開外流檢查擋新格式票號**：skill-sync 的可攜性檢查與 teaching-sync 的送件檢查會擋下 `<標籤>-<流水號>`。字母開頭又帶數字的三碼縮寫接四位以上數字時形狀相同，也會被擋：skill-sync 在該行加 `portability-allow` 標記，teaching-sync 改寫該詞。殘留偵測另提示標籤不屬於本專案的票號，不擋推送。
+
 **Version**: 1.30.4（2026-12-28）— 本版變更：
 
 - **`skill-sync pull` 列出本地沒有的 skill**：不帶名稱執行時，多印一行 `[NOT INSTALLED]`，列出發佈庫有而本專案沒有的 skill 名稱。只是提示，不影響其他分組與結束碼；要安裝時執行 `skill-sync pull <name>`。

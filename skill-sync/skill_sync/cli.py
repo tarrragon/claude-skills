@@ -462,6 +462,12 @@ _TICKET_ID_RE = re.compile(r"\b\d+\.\d+\.\d+-W\d+-\d+")
 # 斷言（不放在本套件目錄內，避免測試原始碼自身的字面路徑引用被本檔的
 # consumer-path 判斷標準命中，形成自我指涉）。
 _BARE_TICKET_ID_RE = re.compile(r"\bW\d+-\d+\b")
+# 新格式 ticket ID（<標籤>-<流水號>，不含版本）：標籤部分同為權威定義的字面複製，由同一支獨立測試斷言。
+# 邊界比權威定義寬：前面可接連字號或底線（分支名、目錄名）、URL 編碼或字面跳脫字元，外流檢查寧可多擋。
+_TAG_TICKET_ID_RE = re.compile(
+    r"(?:(?<![0-9A-Za-z])|(?<=%2[Ff3])|(?<=\\[nrt]))(?![A-Z]?W[0-9])[A-HJKMNP-TV-Z](?:[0-9][0-9A-HJKMNP-TV-Z]|[A-HJKMNP-TV-Z][0-9])"
+    r"-\d{4,}(?![0-9A-Za-z])"
+)
 # 行內豁免：該行的引用經人判定為刻意保留（架構性橋接、教學範例）。標記語彙沿用
 # 專案既有的 portability-allow，寫在哪一行就只豁免那一行。
 # 兩個標記語彙互認：portability-allow 說「這個消費端專屬引用是刻意保留的」，
@@ -535,6 +541,8 @@ def _scan_line_for_violations(rel: str, lineno: int, line: str) -> list[Portabil
         start, end = match.span()
         if any(fs <= start and end <= fe for fs, fe in full_spans):
             continue
+        found.append(PortabilityViolation(rel, lineno, "ticket-id", match.group(0)))
+    for match in _TAG_TICKET_ID_RE.finditer(line):
         found.append(PortabilityViolation(rel, lineno, "ticket-id", match.group(0)))
     return found
 
