@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.18.1（2026-12-30）— 本版變更：
+
+- **三個規則檔改為碰到符合的檔才載入**：`observability-rules`、`quality-common` 在讀寫程式碼檔時載入，`test-assertion-design-rules` 在讀寫測試檔時載入，內文不變。每回合常駐量約少 6.5k token。會觸發的動作與例外寫在 `rules/README.md`「條件載入」；第一次寫這類新檔前先 Read 對應的規則檔。
+
 **Version**: 2.18.0（2026-12-21）— 〈核心理念〉Phase 列表後新增 Layer 2 框架整合點〈可行性探針〉：Phase 0／1 遇「能不能做」類需求先做能力探針，結論與素材路徑寫進功能規格，再進 SOLID 拆分；做法引用前置階段方法論元素 3、4（portability-allow）。
 
 **Version**: 2.17.3（2026-12-05）— `references/phase3/flutter-phase3b-flow.md` 的 `mcp__dart__run_tests` 範例行加 `skill-residue-exempt` 標記：測試檔路徑為示意，指 consumer 專案自己的測試檔。內容不變。
