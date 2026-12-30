@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.11.0（2026-12-30）— 本版變更：
+
+- **測試斷言規則的語言專屬段移到 skill**：Jest 四規則與 Dart D1 至 D4 逐字移到 `test-assertion-design` skill 的語言包，規則檔留不分語言的底線與路由。可觀測性規則不再寫死 Dart 的日誌工具，平台互動日誌點表只留在 `references/observability-rules.md`（tarrragon/claude#183）。
+
 **Version**: 1.10.3（2026-12-28）— 本版變更：
 
 - **hook 檔頭補上動機、來源與依據規則**：27 支 hook 的模組 docstring 各加三行（為何需要、來源、對應規則或無規則依據），規則改動時可由檔頭反查要連動的 hook。只改說明文字，行為不變。

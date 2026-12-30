@@ -2,7 +2,7 @@
 name: test-assertion-design
 description: "Assertion design judgment for flaky tests and async resource cleanup (Dart pack). Use when writing tests, reviewing assertions, diagnosing flaky or hanging tests, or judging timing/float/cache assertions. Do NOT use for API syntax or refactoring."
 metadata:
-  version: 1.10.3
+  version: 1.11.0
 ---
 
 # Test Assertion Design
@@ -184,10 +184,10 @@ Q 判斷「過度集中」的依據是斷言總數還是涵蓋的行為面向數
 |--------------|---------|
 | 具體測試寫法（`toBeLessThan`、`pumpAndSettle`、`testing.T`） | 語言/框架文件 |
 | 重構步驟（如何將計時斷言改為功能斷言） | 實作代理人職責 |
-| 精度數字規定（numDigits <= 2）、目錄結構規定（tests/perf/） | 專案 rules 層 |
+| 精度數字規定（numDigits <= 2）、目錄結構規定（tests/perf/） | 語言包（下方〈語言包〉） |
 | 效能測試 SLA 門檻設定 | 專案決策層 |
 
-專案 rules 層：`.claude/rules/core/test-assertion-design-rules.md`（consumer 專案內的具體規則落地，依語言分節：JS/Jest 落地規則、Dart/Flutter 落地規則、跨語言鑑別力規則）
+專案 rules 層：`.claude/rules/core/test-assertion-design-rules.md`（不分語言的底線、跨語言鑑別力規則與外部 API 測資規則；語言專屬的規則在下方〈語言包〉）
 
 ## 專案類型脈絡（按需讀取）
 
@@ -204,7 +204,8 @@ Q 判斷「過度集中」的依據是斷言總數還是涵蓋的行為面向數
 
 | 語言 | 檔名 | 何時讀 |
 |------|------|-------|
-| Dart | `references/dart.md`（案例：`references/dart-async-cleanup-patterns.md`） | Dart 測試的非同步資源清理寫法；執行掃描腳本 `scripts/async_resource_scanner.py`（PreToolUse hook：`hooks/pre-test-scan.py`） |
+| JavaScript | `references/javascript.md` | 寫或審查 Jest 測試的計時、精度與快取斷言 |
+| Dart | `references/dart.md`（案例：`references/dart-async-cleanup-patterns.md`） | Dart 測試的斷言落地規則 D1 至 D4、非同步資源清理寫法；執行掃描腳本 `scripts/async_resource_scanner.py`（PreToolUse hook：`hooks/pre-test-scan.py`） |
 
 ---
 
@@ -217,7 +218,7 @@ Q 判斷「過度集中」的依據是斷言總數還是涵蓋的行為面向數
 | `test-assertion-design` skill（本檔） | 斷言內容設計的判斷概念（驗什麼、設計是否合理），跨語言通用 |
 | `tdd` skill | TDD 流程管理（Red/Green/Refactor 階段推進） |
 | 本 skill 的 `references/async-resource-cleanup.md` | 非同步資源清理的生命週期防護（清理洩漏，非斷言設計）；原 `dart-test-async-guardian` 已併入此處 |
-| `.claude/rules/core/test-assertion-design-rules.md` | consumer 專案內的具體規則落地層，依語言分節（JS/Jest／Dart/Flutter／跨語言），含具體精度數字與目錄規定 |
+| `.claude/rules/core/test-assertion-design-rules.md` | 不分語言的底線與鑑別力規則；精度數字與目錄規定在本 skill 的語言包 |
 
 ---
 

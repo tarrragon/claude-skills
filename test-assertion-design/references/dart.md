@@ -284,3 +284,39 @@ uv run .claude/skills/test-assertion-design/scripts/async_resource_scanner.py \
 ### hooks/
 
 - `pre-test-scan.py` - PreToolUse Hook 入口腳本
+
+## 斷言落地規則
+
+> 自專案規則檔逐字移入；判準見同 skill 的 `SKILL.md`。
+
+### 規則 D1：主套件禁絕對計時門檻
+
+`test/unit/`、`test/widget/`、`test/integration/`、`test/events/`、`test/regression/`、`test/domains/` 禁止以 `Stopwatch.elapsed*` + `lessThan(N)` / `greaterThan(N)` 作 pass-fail 斷言。
+
+| 合法位置 | 說明 |
+|---------|------|
+| `test/performance/` | 效能基準測試，獨立於主套件執行 |
+| mock 固定回傳值 | `Stopwatch` 測的是 mock delay 而非真實效能（需加 `// 非效能 SLA：測的是 mock 回傳值` 註解） |
+
+**識別真實計時**：斷言對象為 `stopwatch.elapsedMilliseconds`、`stopwatch.elapsedMicroseconds`、`averageTimeMicros`、`averageTime`、`Duration.inMilliseconds` 差值。mock 延遲（如 `Future.delayed` 後量測 >= N）視為行為驗證，不受本規則限制（但上界斷言 `<= N` 仍受限，因環境抖動可能突破上界）。
+
+### 規則 D2：外部服務測試必須隔離
+
+直接發出真實 HTTP/Socket 請求的測試必須：
+1. 標記 `@Tags(['live'])`
+2. 在 `dart_test.yaml` 以 `skip: '需要網路和外部服務'` 從預設執行中排除
+3. 由專用指令 `flutter test -t live --run-skipped` 顯式觸發（`dart_test.yaml` 的
+   `skip:` 對命中 tag 的測試無條件生效，單靠 `-t` 不覆蓋，須加 `--run-skipped`
+   才會真正執行，package:test 通用行為）
+
+**Why**：外部服務可用性非程式缺陷，混入主套件會使紅燈失去診斷價值——紅燈時無法分辨是程式壞了還是外部服務抖動，團隊因此學會忽略紅燈。
+
+### 規則 D3：`DateTime.now()` 不進入斷言比較
+
+測試中需要時間戳時，使用固定值（`DateTime(2024, 1, 1)`）或注入式 `Clock`，禁止 `DateTime.now()` 直接參與 `expect` 比較。
+
+**豁免**：`isBefore(DateTime.now().add(Duration(seconds: 1)))` 形式的「寬鬆範圍檢查」（容忍 1 秒以上）視為低風險，但建議改用固定時間。
+
+### 規則 D4：隨機輸入必須固定 seed 或窮舉
+
+測試使用 `Random` 產生輸入時，必須使用固定 seed（`Random(42)`）或改用窮舉邊界值。未固定 seed 的隨機測試紅燈不可重現。
