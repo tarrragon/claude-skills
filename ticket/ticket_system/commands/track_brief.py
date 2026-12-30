@@ -23,12 +23,15 @@ from .track_query import _check_yaml_error
 BLOCK_CHAR_LIMIT = 1500
 CONTEXT_BUNDLE_SECTION = "Context Bundle"
 TASK_SUMMARY_SECTION = "Task Summary"
+NEEDS_CONTEXT_SECTION = "NeedsContext"
+PREFACE_TITLE = "前言"  # 第一個 H3 之前的內容；只在同章節另有 H3 時標示
 SKIPPED_H3 = (*CLI_MANAGED_H3_HEADINGS, *CREATE_GENERATED_H3_HEADINGS)
 
 _HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _INLINE_CODE = re.compile(r"`[^`\n]*`")
 _H2_HEADING = re.compile(r"^## +(.+?)[ \t]*$", re.MULTILINE)
 _H3_HEADING = re.compile(r"^### +(.+?)[ \t]*$", re.MULTILINE)
+_FENCE_MARKER = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 _TRAILING_SEPARATOR = re.compile(r"\n*^---[ \t]*\Z", re.MULTILINE)
 
 
@@ -49,10 +52,9 @@ def _strip_comments(text: str) -> str:
     return "".join(kept)
 
 
-def _strip_noise(text: str) -> str:
-    """移除 fence 外的 HTML 註解與連續空行。"""
-    stripped = _strip_comments(text)
-    lines = stripped.split("\n")
+def _collapse_blank_lines(text: str) -> str:
+    """移除 fence 外的連續空行。"""
+    lines = text.split("\n")
     result: List[str] = []
     for line, fenced in zip(lines, fenced_line_flags(lines)):
         if not fenced and not line.strip() and (not result or not result[-1].strip()):
@@ -71,10 +73,10 @@ def _split_by_heading(content: str, heading: re.Pattern) -> List[Tuple[str, str]
 
 
 def _sections(body: str) -> List[Tuple[str, str]]:
-    """依票面順序回傳（H2 章節名, 去雜訊內容）。"""
+    """依票面順序回傳（H2 章節名, 去雜訊內容）；先去註解再切，註解內的 H2 字面不成為章節。"""
     result = []
-    for name, content in _split_by_heading(body, _H2_HEADING)[1:]:
-        cleaned = _TRAILING_SEPARATOR.sub("", _strip_noise(content))
+    for name, content in _split_by_heading(_strip_comments(body), _H2_HEADING)[1:]:
+        cleaned = _TRAILING_SEPARATOR.sub("", _collapse_blank_lines(content))
         result.append((name, cleaned.strip("\n")))
     return result
 
@@ -84,10 +86,20 @@ def _h3_blocks(content: str) -> List[Tuple[str, str]]:
     return [(title, text.strip("\n")) for title, text in blocks if text.strip()]
 
 
-def _last_block(content: str) -> Optional[Tuple[str, str]]:
-    """最後一個非 CLI／create 產生的段；沒有則 None。"""
-    blocks = [b for b in _h3_blocks(content) if b[0] not in SKIPPED_H3]
-    return blocks[-1] if blocks else None
+def _labelled_blocks(content: str) -> List[Tuple[str, str]]:
+    """同 _h3_blocks；另有 H3 時，第一個 H3 之前的段以 PREFACE_TITLE 為標題。"""
+    blocks = _h3_blocks(content)
+    if len(blocks) > 1 and not blocks[0][0]:
+        blocks[0] = (PREFACE_TITLE, blocks[0][1])
+    return blocks
+
+
+def _excerpt_blocks(name: str, content: str) -> List[Tuple[str, str]]:
+    """要印出的段（不含 CLI／create 產生者）：NeedsContext 全部，其餘取前言與最後一段。"""
+    blocks = [b for b in _labelled_blocks(content) if b[0] not in SKIPPED_H3]
+    if name == NEEDS_CONTEXT_SECTION:
+        return blocks
+    return [b for index, b in enumerate(blocks) if b[0] == PREFACE_TITLE or index == len(blocks) - 1]
 
 
 def _last_dispatch_entry(content: str) -> Optional[str]:
@@ -102,8 +114,22 @@ def _last_dispatch_entry(content: str) -> Optional[str]:
     return entries[-1] if entries else None
 
 
+def _open_fence_marker(lines: List[str], kept: int) -> str:
+    """lines[:kept] 截斷後未關閉的 fence 的關閉字元；沒有則空字串。
+
+    未關閉的 fence 不被 fenced_line_flags 認定，故全文判為 fence 內、前段單獨判定卻不是的
+    第一行，就是被截斷的 fence 的開頭行。
+    """
+    whole = fenced_line_flags(lines)
+    prefix = fenced_line_flags(lines[:kept])
+    for index in range(kept):
+        if whole[index] and not prefix[index]:
+            return _FENCE_MARKER.match(lines[index]).group(1)
+    return ""
+
+
 def _truncate(text: str, ticket_id: str, section: str) -> str:
-    """超過上限時在行邊界截斷（至少留一行），並印出讀全文的命令。"""
+    """超過上限時在行邊界截斷（至少留一行），補上被截斷的 fence 的關閉行，並印出讀全文的命令。"""
     if len(text) <= BLOCK_CHAR_LIMIT:
         return text
     lines = text.split("\n")
@@ -119,7 +145,8 @@ def _truncate(text: str, ticket_id: str, section: str) -> str:
         f"[已截斷] 本段另有 {remaining} 行；"
         f'讀全文：ticket track log {ticket_id} --section "{section}"'
     )
-    return "\n".join([*lines[:kept], notice])
+    marker = _open_fence_marker(lines, kept)
+    return "\n".join([*lines[:kept], *([marker] if marker else []), notice])
 
 
 def _line_count(text: str) -> int:
@@ -136,7 +163,7 @@ def _toc(sections: List[Tuple[str, str]]) -> str:
         entries.append(f"- {name}（{_line_count(content)} 行）")
         entries.extend(
             f"  - {title}（{_line_count(text)} 行）"
-            for title, text in _h3_blocks(content)
+            for title, text in _labelled_blocks(content)
             if title
         )
     if empty:
@@ -145,7 +172,7 @@ def _toc(sections: List[Tuple[str, str]]) -> str:
 
 
 def _section_excerpts(sections: List[Tuple[str, str]], ticket_id: str) -> List[str]:
-    """各章節要印出的段落：Context Bundle 整段，其餘取最後一段與派發日誌最後一筆。"""
+    """各章節要印出的段落：Context Bundle 整段，其餘依 _excerpt_blocks，另加派發日誌最後一筆。"""
     excerpts: List[str] = []
     for name, content in sections:
         if name == TASK_SUMMARY_SECTION or not content:
@@ -153,9 +180,7 @@ def _section_excerpts(sections: List[Tuple[str, str]], ticket_id: str) -> List[s
         if name == CONTEXT_BUNDLE_SECTION:
             excerpts.append(f"### {name}\n{_truncate(content, ticket_id, name)}")
             continue
-        block = _last_block(content)
-        if block:
-            title, text = block
+        for title, text in _excerpt_blocks(name, content):
             label = f"### {name}〈{title}〉" if title else f"### {name}"
             excerpts.append(f"{label}\n{_truncate(text, ticket_id, name)}")
         entry = _last_dispatch_entry(content)

@@ -25,7 +25,6 @@ if __name__ == "__main__":
 
 
 import argparse
-import functools
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -62,6 +61,7 @@ from ticket_system.lib.ticket_ops import (
     resolve_ticket_path,
 )
 from ticket_system.lib import git_utils
+from ticket_system.lib.version import normalize_version
 from ticket_system.commands.lifecycle import (
     _collect_gate_blockers,
     _find_non_terminal_by_id,
@@ -362,6 +362,11 @@ def _process_batch_complete(
     return True, format_msg(TrackBatchMessages.COMPLETE_SUCCESS_FORMAT, ticket_id=ticket_id)
 
 
+def _own_version(ticket: Dict[str, Any], fallback: str) -> str:
+    """票自己的版本（version 欄位，去掉 v 前綴）；欄位缺席時用批次的版本。"""
+    return normalize_version(str(ticket.get("version") or fallback))
+
+
 def _execute_batch_operation(
     args: argparse.Namespace,
     version: str,
@@ -375,7 +380,7 @@ def _execute_batch_operation(
 
     Args:
         args: 命令列引數
-        version: 版本號
+        version: 版本號（載入票的提示值；票有 version 欄位時以欄位為準）
         operation: 操作類型 (claim/complete)
         operation_name: 操作名稱（用於輸出訊息）
         result_message_key: 結果訊息的 InfoMessages 鍵值
@@ -418,7 +423,7 @@ def _execute_batch_operation(
 
     success_count = 0
     saved_paths: list[str] = []
-    worklog_lines: list[str] = []
+    worklog_lines: Dict[str, list[str]] = {}  # 票所在版本 -> 進度行
     saved_ids: list[str] = []
     concluded: list[Dict[str, Any]] = []  # 本次才轉為 completed 的票
     for ticket_id in ticket_ids:
@@ -427,6 +432,8 @@ def _execute_batch_operation(
         if error:
             print(f"   {format_error(ErrorMessages.TICKET_NOT_FOUND_IN_BATCH, ticket_id=ticket_id)}")
             continue
+        # 批次可跨版本：工作日誌、lease、結案後處理都用票自己的版本，不用批次的版本
+        ticket_version = _own_version(ticket, version)
 
         # 處理 Ticket
         was_completed = ticket.get("status") == STATUS_COMPLETED
@@ -447,9 +454,9 @@ def _execute_batch_operation(
             # 語意的刻意選擇，非沿用單票路徑的對稱處理。
             try:
                 if operation == "claim":
-                    claim_lease(version, ticket_id)
+                    claim_lease(ticket_version, ticket_id)
                 elif operation == "complete":
-                    release_lease(version, ticket_id)
+                    release_lease(ticket_version, ticket_id)
             except Exception as lease_error:  # noqa: BLE001 - 附加動作降級
                 print(
                     f"   [lease] {ticket_id} lease 寫入失敗，該票操作仍已完成"
@@ -460,9 +467,9 @@ def _execute_batch_operation(
             # 完成操作時自動追加 worklog 進度行
             if operation == "complete":
                 ticket_title = ticket.get("title", "")
-                progress_line = append_worklog_progress(version, ticket_id, ticket_title)
+                progress_line = append_worklog_progress(ticket_version, ticket_id, ticket_title)
                 if progress_line:
-                    worklog_lines.append(progress_line)
+                    worklog_lines.setdefault(ticket_version, []).append(progress_line)
             # 使用 format_info 確保一致的訊息格式
             print(f"   {TrackBatchMessages.OK_PREFIX} {message}")
             success_count += 1
@@ -471,12 +478,14 @@ def _execute_batch_operation(
 
     # 全部存檔後才做結案後處理：同批互為前驅的下游，須看得到每張票的終態。
     # 批次不做任務鏈建議與自動 handoff。
-    if concluded:
-        ticket_map = {t.get("id"): t for t in list_tickets(version)}
-        for ticket in concluded:
-            saved_paths.extend(
-                run_terminal_side_effects(ticket, version, ticket_map, clear_dispatch=False)
-            )
+    ticket_maps: Dict[str, Dict[str, Any]] = {}
+    for ticket in concluded:
+        ticket_version = _own_version(ticket, version)
+        if ticket_version not in ticket_maps:
+            ticket_maps[ticket_version] = {t.get("id"): t for t in list_tickets(ticket_version)}
+        saved_paths.extend(run_terminal_side_effects(
+            ticket, ticket_version, ticket_maps[ticket_version], clear_dispatch=False
+        ))
 
     print()
     print(format_info(result_message_key, success=success_count, total=len(ticket_ids)))
@@ -487,7 +496,8 @@ def _execute_batch_operation(
     extra_kwargs = {}
     if worklog_lines:
         extra_kwargs["append_lines"] = {
-            str(_build_worklog_path(version)): worklog_append_spec("".join(worklog_lines))
+            str(_build_worklog_path(v)): worklog_append_spec("".join(lines))
+            for v, lines in worklog_lines.items()
         }
     commit_failed = git_utils.commit_ticket_mds_reporting(
         f"batch-{operation}", saved_paths, saved_ids[0] if saved_ids else "",
@@ -510,7 +520,9 @@ def execute_batch_claim(args: argparse.Namespace, version: str) -> int:
         operation="claim",
         operation_name="Claim",
         result_message_key=InfoMessages.BATCH_CLAIM_RESULTS,
-        processor=functools.partial(_process_batch_claim, version=version),
+        processor=lambda ticket, ticket_id: _process_batch_claim(
+            ticket, ticket_id, version=_own_version(ticket, version)
+        ),
     )
 
 
@@ -538,5 +550,7 @@ def execute_batch_complete(args: argparse.Namespace, version: str) -> int:
         operation="complete",
         operation_name="Complete",
         result_message_key=InfoMessages.BATCH_COMPLETE_RESULTS,
-        processor=functools.partial(_process_batch_complete, version=version),
+        processor=lambda ticket, ticket_id: _process_batch_complete(
+            ticket, ticket_id, version=_own_version(ticket, version)
+        ),
     )

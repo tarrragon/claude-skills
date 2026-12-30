@@ -33,6 +33,11 @@ HIT_SECTION = (
 )
 
 
+def _tid(seq: int) -> str:
+    """固定標籤 T9T 的根票號；由片段組裝，避免原始碼出現完整的新格式票號。"""
+    return "-".join(["T9T", f"{seq:04d}"])
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch) -> Path:
     """tmp git repo（含初始 commit），使 create 可完整走到 auto-commit。"""
@@ -164,7 +169,7 @@ def test_tier2_blocked_skips_dedup(repo, events):
 
 def test_collision_retry_reuses_one_dedup(repo, events, monkeypatch):
     real_build = create_cmd._build_and_save_ticket
-    first_id = f"{VERSION}-W1-001"
+    first_id = _tid(1)
 
     def racing(version, ticket_id, config):
         if ticket_id == first_id:  # 另一 session 搶先落盤同號
@@ -181,7 +186,7 @@ def test_collision_retry_reuses_one_dedup(repo, events, monkeypatch):
 
     assert _execute(_args()) == 0
     assert events.count("dedup") == 1
-    retried = _ticket_path(repo, f"{VERSION}-W1-002").read_text(encoding="utf-8")
+    retried = _ticket_path(repo, _tid(2)).read_text(encoding="utf-8")
     assert RECORD_HEADER + HIT_SECTION in retried
 
 
@@ -208,6 +213,6 @@ def test_dedup_record_content(repo, monkeypatch, outcome, section):
 
     assert _execute(_args()) == 0
 
-    body = _ticket_path(repo, f"{VERSION}-W1-001").read_text(encoding="utf-8")
+    body = _ticket_path(repo, _tid(1)).read_text(encoding="utf-8")
     assert RECORD_HEADER + section + "<!-- 調查過程記錄（可選）：" in body
     assert log == ["dedup"]

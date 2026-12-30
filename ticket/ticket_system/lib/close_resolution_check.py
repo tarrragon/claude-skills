@@ -58,7 +58,7 @@ def check_closed_by(
 
 
 def _ticket_exists(ticket_id: str, load_ticket: Callable[[str, str], Any]) -> bool:
-    """票是否存在：先查 ID 前綴的版本，查無再全域找票檔並核對內容。
+    """票是否存在：先查 ID 前綴的版本（新格式沒有前綴），查無再全域找票檔並核對內容。
 
     票搬到其他版本目錄時保留原 ID，ID 前綴不代表所在版本。全域查找只看檔名，
     故找到後還須能解析且檔內 id 相符。全域查找的模組載不進來時視為不存在
@@ -67,7 +67,18 @@ def _ticket_exists(ticket_id: str, load_ticket: Callable[[str, str], Any]) -> bo
     match = TICKET_ID_RE.match(ticket_id)
     if not match:
         return False
-    if load_ticket(match.group(1), ticket_id):
+    # 新格式票號沒有版本，直接走全域查找
+    birth_version = match.group(1)
+    ticket = load_ticket(birth_version, ticket_id) if birth_version else None
+    # load_ticket 會跨版本找票；version 欄位不是出生版本的票走下面的全域查找，核對檔內 id
+    if ticket and "_yaml_error" in ticket:
+        # 解析失敗的票沒有 version 欄位：只在出生版本目錄內才直接採信
+        in_birth = Path(ticket["_path"]).parent == paths.get_tickets_dir(birth_version)
+    else:
+        in_birth = bool(ticket) and (
+            str(ticket.get("version") or birth_version).lstrip("v") == birth_version
+        )
+    if in_birth:
         return True
     hook_ticket = load_claude_lib("hook_ticket")
     if hook_ticket is None:

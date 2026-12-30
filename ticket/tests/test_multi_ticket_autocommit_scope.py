@@ -185,7 +185,7 @@ _COMMANDS = {
     ),
     "batch-create": (
         ["batch-create", "--template", "impl-parsley", "--targets", "aa,bb", "--wave", "1"],
-        False, {"0.0.0-W1-001", "0.0.0-W1-002"},
+        False, {"-".join(["T9T", "0001"]), "-".join(["T9T", "0002"])},
     ),
     "generate": (["generate", "PLAN.md", "--wave", "1"], False, None),
 }

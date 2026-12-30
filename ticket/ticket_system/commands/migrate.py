@@ -34,6 +34,7 @@ from ticket_system.lib.constants import STATUS_PENDING
 from ticket_system.lib.paths import get_ticket_state_root, iter_ticket_dirs
 from ticket_system.lib.file_lock import file_lock
 from ticket_system.lib.parser import parse_frontmatter
+from ticket_system.lib.ticket_ops import explicit_version_rejected
 from ticket_system.lib.ticket_validator import validate_ticket_id
 from ticket_system.lib.id_parser import extract_core_ticket_id
 from ticket_system.lib.messages import (
@@ -60,6 +61,10 @@ SCOPE_BLOCKER_REFUSED = (
     "確認要搬出凍結範圍時加 --allow-scope-blocker"
 )
 _TARGET_EXISTS = "目標 {path} 已存在，拒絕覆寫；來源票保留"
+_DUPLICATE_FILES = (
+    "[ERROR] {ticket_id} 有 {count} 個票檔，無法判定要搬哪一個，未搬移：{paths}；"
+    "處置見 .claude/README.md〈多個 clone 同時建票〉處置第 2 項"
+)
 _SOURCE_GONE = "{ticket_id} 的來源 {path} 在鎖內已不存在（疑似並行遷移已搬走），中止"
 ARG_ALLOW_SCOPE_BLOCKER = "明示放行帶 scope_blocker 的票搬移（預設拒絕）"
 
@@ -130,6 +135,40 @@ def _locate_ticket(ticket_id: str) -> Optional[Path]:
         if path.stem == ticket_id:
             return path
     return None
+
+
+def _duplicate_file_errors(source_id: str) -> List[str]:
+    """來源票或子孫的同一票號對應兩個以上票檔時，逐號回傳列出全部路徑的錯誤訊息。
+
+    依路徑排序取第一個會搬到使用者沒有指定的那一份，故比照 rename 拒絕。
+    """
+    paths: Dict[str, List[str]] = {}
+    for path in _iter_all_ticket_files():
+        if path.stem == source_id or path.stem.startswith(source_id + "."):
+            paths.setdefault(path.stem, []).append(str(path))
+    return [
+        _DUPLICATE_FILES.format(ticket_id=stem, count=len(found), paths="、".join(found))
+        for stem, found in paths.items() if len(found) > 1
+    ]
+
+
+def _version_mismatch(explicit_version: Optional[str], moves: List[tuple]) -> bool:
+    """明示的 --version 與任一來源票不符時印出原因並回 True；moves 為 [(來源票號, 目標版本)]。
+
+    略過兩種來源：已在目標版本者（重跑時維持「無需搬移」），以及同號多檔者
+    （沒有單一的實際版本，由 _migrate_ticket_files 拒絕並列出路徑）。
+    """
+    if not explicit_version:
+        return False
+    checked = []
+    for source_id, target_version in moves:
+        path = _locate_ticket(source_id) if source_id else None
+        if path is None or _duplicate_file_errors(source_id):
+            continue
+        ticket = _load_ticket_from_path(path) or {}
+        if str(ticket.get("version")) != str(target_version):
+            checked.append(source_id)
+    return explicit_version_rejected(explicit_version, checked)
 
 
 def _collect_subtree(source_id: str) -> List[tuple]:
@@ -224,6 +263,12 @@ def _migrate_ticket_files(
     version_error = _validate_target_version(target_version)
     if version_error:
         print(format_error(version_error))
+        return 1, None
+
+    duplicates = _duplicate_file_errors(source_id)
+    if duplicates:
+        for message in duplicates:
+            print(message)
         return 1, None
 
     source_path = _locate_ticket(source_id)
@@ -401,6 +446,7 @@ def _batch_migrate(
     force_overwrite: bool = False,
     reserved: Optional[Set[str]] = None,
     allow_scope_blocker: bool = False,
+    explicit_version: Optional[str] = None,
 ) -> int:
     """批量遷移 Tickets；每筆為 `{source, target_version}`（來源鍵 `from` 亦接受）。
 
@@ -412,6 +458,13 @@ def _batch_migrate(
     migrations = _load_migration_config(config_file)
     if not migrations:
         return 1
+
+    # 明示的版本與任一來源票不符：整批不執行
+    if _version_mismatch(explicit_version, [
+        (m.get("source") or m.get("from"), m.get("target_version"))
+        for m in migrations if isinstance(m, dict)
+    ]):
+        return 2
 
     print(format_info(MigrationMessages.LOAD_MIGRATIONS, count=len(migrations)))
 
@@ -479,7 +532,8 @@ def _warn_noop_flags(args: argparse.Namespace) -> None:
 
 def execute(args: argparse.Namespace) -> int:
     """執行 migrate 命令"""
-    version = resolve_version(getattr(args, "version", None))
+    explicit_version = getattr(args, "version", None)
+    version = resolve_version(explicit_version)
     if not version:
         print(format_error(ErrorMessages.VERSION_NOT_DETECTED))
         return 1
@@ -491,12 +545,17 @@ def execute(args: argparse.Namespace) -> int:
 
     if getattr(args, "config", None):
         return _batch_migrate(
-            version, args.config, dry_run, backup, allow_scope_blocker=allow_scope_blocker)
+            version, args.config, dry_run, backup, allow_scope_blocker=allow_scope_blocker,
+            explicit_version=explicit_version)
 
     source_id = getattr(args, "source_id", None)
     target_version = getattr(args, "target_version", None)
     if not source_id or not target_version:
         print(format_error(MigrateMessages.MISSING_PARAMETERS))
+        return 1
+
+    # --version 指來源票所在版本；與票的 version 欄位不符：不執行
+    if _version_mismatch(explicit_version, [(source_id, target_version)]):
         return 1
 
     return _migrate_single_ticket(

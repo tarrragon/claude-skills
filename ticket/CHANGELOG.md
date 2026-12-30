@@ -2,6 +2,36 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`ticket_system/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 3.0.0（2026-12-30）— 本版變更：
+
+- **取號鎖改為全 repo 一把**：`ticket create` 與 `batch-create` 取號時，所有版本與所有 linked worktree 共用 `<git common dir>/ticket-create-locks/all-versions.ticket-create.lock`；先前每個版本目錄一把。不同版本同時建票會依序等待。
+- **子票取號看全部版本**：子票已搬到別的版本，或只存在 main、remote-tracking 主分支、其他 worktree 時也計入，不再重配同號；新格式父票判不出版本時照樣掃描，先前直接回 1。
+- **`previous_ids` 解析修正**：讀得到單行寫法 `previous_ids: [a, b]`；只看 frontmatter，內文的同名範例不再被當成已用過的票號。
+- **環境帶 `GIT_DIR` 等變數時不再讀寫別的 repo**：標籤的讀寫與取號的 git 來源都以專案根為準。
+- `ticket create` 的根票改發新格式票號 `<標籤>-<流水號>`，子票維持 `<父票>.N`。升級後新票立刻是新格式，沒有沿用舊格式的設定；既有舊票的票號不變，舊格式父票的子票仍是舊格式。流水號跨版本相接，`--version` 只決定 version 欄位與放置目錄，`--version backlog` 不再需要 active 版本。
+- 非 git 目錄不能建根票：結束碼 1、errno `TICKET_TAG_UNAVAILABLE`，不建檔也不退回舊格式。子票不受影響。
+- 修正 `ticket generate` 並行執行會互相覆寫票檔的缺陷：原本配號到落盤沒有取鎖，多個行程會取到同號，命令仍回報成功。現在與 `ticket create`、`batch-create` 共用同一把取號鎖。
+- `ticket batch-create` 與 `ticket generate` 的根票改發新格式票號 `<標籤>-<流水號>`，接在同標籤的最大號之後，不分版本與 Wave。升級後新票立刻是新格式，既有舊票的票號不變。
+- 非 git 目錄不能再使用這兩個命令（含 `--dry-run`）：結束碼 1、errno `TICKET_TAG_UNAVAILABLE`，不建檔也不退回舊格式。非預演時可能留下空的票目錄與鎖檔。
+- 兩個命令的 `--dry-run` 也會取標籤；本複本沒有設定時會寫入一次 `ticket.idTag`。
+- **新格式票號的端到端測試**：補上認領、結案、搬移、查詢、關票、改號，以及 worktree 建立與合併、保留分支、各閘門 hook 的新舊格式對照案例。只加測試，行為不變。
+- **交接段落認得新格式票號**：`ticket handoff --from-worklog` 與回應結束時的交接檢查接受 `<標籤>-<流水號>`，要寫完整票號，四碼短號不認。交接檢查改以票號找票檔，搬過版本的票也讀得到狀態，已結案的不再列為缺漏或孤立。
+- **`audit-version --fix` 不再刪光重複的票檔**：同一票號有多個檔、而票號前綴的版本目錄內沒有主票時（票已搬離出生版本，或該目錄只剩 `<票號>-design.md` 之類的附屬檔），過去會把其他版本的票檔全部刪除。現在不刪檔、結束碼 1，並印出處置位置；新格式票號不含版本，重複時一律如此處理。前綴版本的目錄內有主票時照舊只刪其他份。
+- **查詢、血緣、關票與改號命令接受新格式票號**：`track list`、`runqueue`、`board`、`summary` 列出 `<標籤>-<流水號>` 的票與子票；`set-lineage`、`close --resolved-by` 可指向新格式票。`track rename` 對新格式只能在同一標籤內換流水號，跨標籤、新舊格式互改都拒絕；舊格式的規則與訊息不變。
+- **票的版本與波次以票檔欄位為準**：取版本、波次時讀票檔 frontmatter 的 `version`、`wave` 欄位，不含版本與波次的新格式票號因此取得到值；舊格式票號只在欄位缺席（`wave` 不是整數亦同）時由票號推得。自建程式若由票號取版本或波次，需改讀欄位。
+- **四支 hook 依票檔的版本與波次欄位比對兄弟票**：完成時的同波次提醒、認領快照、檔案所有權警告與票檔寫入後的票號驗證，改以 frontmatter 的 `version`、`wave` 欄位判斷，新格式票號可用；舊格式票號只在欄位缺席時提供值。搬過版本的票因此會與新版本的票互相比對檔案所有權，不再與舊版本的票比對，也不再被誤報版本不一致。新格式票缺 `version` 或 `wave` 時，票號驗證會警告。
+- **驗收稽核、看板與快照接受新格式票號**：`track audit` 對 `<標籤>-<流水號>` 的票能找到同一任務鏈中序號更大的票；`track board --wave` 的篩選與 `track snapshot` 的待處理摘要改以票檔的 `wave` 欄位判斷波次，舊格式票號只在欄位缺席時由票號推得。
+- **票號命名規範加入新格式**：ticket-id-conventions 寫明新舊兩種格式、標籤規則、四碼短號的使用位置，以及版本與波次要讀欄位；命令說明同步改寫。
+- **版本一律讀票的 version 欄位**：判定 patch 從哪裡發版時，commit 改以票的 version 欄位歸屬，不看票號前綴；改掛進 patch 的舊票不再被算成其他版本的改動。方法論、交接檢查步驟與命令說明同步改寫。
+- **撤除 tracking_schema 過期守衛**：`tracking_schema.json` 是否過期改由 doc skill 的 `test_schema_export.py` 在合併時檢查（型別表、票號樣式、匯出程式任一改動而沒重產都會轉紅）；`ticket track commit` 的同一項檢查一併移除，提交過期的 JSON 不再當場擋下。舊註冊不受影響：守衛檔保留為空殼，可自行刪除註冊。舊版 `ticket track commit` 提交 `tracking_schema.py` 時會多印一行檢查無法執行而放行，不影響提交。
+- **`--version` 與票不符時命令不執行**：指定單票或批次票（`ticket track`、`show`、`handoff`、`resume`、`migrate`）時，明示的 `--version` 與票的 `version` 欄位不符即以非 0 結束，並印出票實際所在的版本。以往 `rename` 與 `migrate` 忽略這個參數而照樣改到別版本的票，批次認領與完成（batch）會略過不符的票並繼續執行其餘的票。`--version` 要填票目前所在的版本，或省略。
+- **migrate 遇到同號多檔時拒絕**：來源票或子孫的同一票號有兩個以上票檔時不搬移，不論有沒有給 `--version`，訊息列出全部路徑。
+- **搬過版本的票以票號就能找到**：票搬到其他版本目錄後，以出生版本或目前版本查詢都會回「不存在」（例如 `set-lineage` 指向這類票時被拒）。現在版本只是查找的提示值，票號命中即找到。命令上明示的 `--version` 仍照常比對票的 `version` 欄位。
+- **批次命令可跨版本**：`batch-claim`、`batch-complete` 可在同一批處理不同版本的票，每張的工作日誌進度行寫在該票自己版本的日誌。
+- **結案閘門擋下流水號被 shell 展開截斷的新格式票號**：`ticket track complete` 的票號寫成 `<標籤>-00$i`、`<標籤>-00${i}` 等形式時，閘門以結束碼 2 擋下並提示改用完整票號；修正前直接放行，不檢查驗收。
+- **brief 不再漏掉章節前言與補料請求**：`ticket track brief` 會在章節目錄列出並印出章節前言（第一個 H3 之前的內容）、NeedsContext 各段全部印出、多行註解內的標題不再變成章節、截斷不再留下未關閉的 fence。
+- 欄位為空時 fix-multi-view-status 不再蓋掉下方的標題、內文、清單與分隔線（tarrragon/claude#55）；結案檢查不再把標題當成欄位值，因此空的 conclusion:、reviewers:、reason: 後接標題會改報缺子欄位，前面已有合法行時後面的空欄位不再報值非法。
+
 **Version**: 2.60.0（2026-12-28）— 本版變更：
 
 - **set-what 同步內文 Task Summary**：`ticket track set-what` 改寫 `what` 後，內文 Task Summary 與改寫前的 `what` 相同時一起換成新值。已被人工改寫時不覆寫，印出 WARNING 與補寫命令。

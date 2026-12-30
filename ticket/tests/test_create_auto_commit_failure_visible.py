@@ -28,6 +28,7 @@ from tests.test_create_auto_commit import (  # noqa: F401 (fixture 需在本檔�
     _write_source_ticket_for_bundle,
     git_repo,
     patch_paths_to_repo,
+    real_tag,
 )
 from tests.test_create_topic_autocommit import (  # noqa: F401  fixture
     REGISTRY_REL,
@@ -292,7 +293,7 @@ class TestRetryWrapper:
 
 class TestNonGitRootKeepsDegradeWarning:
     def test_non_git_root_create_lock_prints_degrade_warning(
-        self, tmp_path, monkeypatch, capsys
+        self, tmp_path, monkeypatch, capsys, real_tag
     ):
         """對照 0.5.0-W1-152.1：專案根為非 git 目錄時，建票鎖降級必須可見。"""
         from tests.test_create_auto_commit import _install_common_mocks
@@ -303,7 +304,9 @@ class TestNonGitRootKeepsDegradeWarning:
         tickets_dir.mkdir(parents=True)
         _install_common_mocks(monkeypatch, tickets_dir)
 
-        execute(_make_args())
+        rc = execute(_make_args())
 
-        err = capsys.readouterr().err
-        assert "[WARNING] create_id_allocation_lock" in err
+        captured = capsys.readouterr()
+        assert "[WARNING] create_id_allocation_lock" in captured.err
+        assert rc == 1
+        assert "TICKET_TAG_UNAVAILABLE" in captured.out

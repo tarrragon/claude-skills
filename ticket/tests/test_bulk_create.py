@@ -290,31 +290,28 @@ class TestCreateBatchTickets:
         template_defaults = {"type": "IMP", "priority": "P1"}
         targets = ["目標1", "目標2"]
 
-        with patch("ticket_system.commands.bulk_create.get_next_seq") as mock_seq:
-            mock_seq.return_value = 1
+        with patch("ticket_system.commands.bulk_create.iter_root_ticket_ids") as mock_ids:
+            mock_ids.return_value = iter([
+                "0.31.0-W1-001",
+                "0.31.0-W1-002",
+            ])
 
-            with patch("ticket_system.commands.bulk_create.format_ticket_id") as mock_format:
-                mock_format.side_effect = [
-                    "0.31.0-W1-001",
-                    "0.31.0-W1-002",
-                ]
+            with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter"):
+                with patch("ticket_system.commands.bulk_create.create_ticket_body"):
+                    with patch("ticket_system.commands.bulk_create.save_ticket") as mock_save:
+                        result = _create_batch_tickets(
+                            template_defaults,
+                            targets,
+                            "0.31.0",
+                            1,
+                            dry_run=True,
+                        )
 
-                with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter"):
-                    with patch("ticket_system.commands.bulk_create.create_ticket_body"):
-                        with patch("ticket_system.commands.bulk_create.save_ticket") as mock_save:
-                            result = _create_batch_tickets(
-                                template_defaults,
-                                targets,
-                                "0.31.0",
-                                1,
-                                dry_run=True,
-                            )
-
-                            assert result.total == 2
-                            assert len(result.created) == 2
-                            assert result.dry_run is True
-                            # dry-run 不應該呼叫 save_ticket
-                            mock_save.assert_not_called()
+                        assert result.total == 2
+                        assert len(result.created) == 2
+                        assert result.dry_run is True
+                        # dry-run 不應該呼叫 save_ticket
+                        mock_save.assert_not_called()
 
     def test_create_batch_tickets_success(self, tmp_path):
         """
@@ -328,30 +325,27 @@ class TestCreateBatchTickets:
         with patch("ticket_system.commands.bulk_create.get_tickets_dir") as mock_dir:
             mock_dir.return_value = tmp_path / "tickets"
 
-            with patch("ticket_system.commands.bulk_create.get_next_seq") as mock_seq:
-                mock_seq.return_value = 1
+            with patch("ticket_system.commands.bulk_create.iter_root_ticket_ids") as mock_ids:
+                mock_ids.return_value = iter([
+                    "0.31.0-W1-001",
+                    "0.31.0-W1-002",
+                    "0.31.0-W1-003",
+                ])
 
-                with patch("ticket_system.commands.bulk_create.format_ticket_id") as mock_format:
-                    mock_format.side_effect = [
-                        "0.31.0-W1-001",
-                        "0.31.0-W1-002",
-                        "0.31.0-W1-003",
-                    ]
+                with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter"):
+                    with patch("ticket_system.commands.bulk_create.create_ticket_body"):
+                        with patch("ticket_system.commands.bulk_create.get_ticket_path"):
+                            with patch("ticket_system.commands.bulk_create.save_ticket"):
+                                result = _create_batch_tickets(
+                                    template_defaults,
+                                    targets,
+                                    "0.31.0",
+                                    1,
+                                )
 
-                    with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter"):
-                        with patch("ticket_system.commands.bulk_create.create_ticket_body"):
-                            with patch("ticket_system.commands.bulk_create.get_ticket_path"):
-                                with patch("ticket_system.commands.bulk_create.save_ticket"):
-                                    result = _create_batch_tickets(
-                                        template_defaults,
-                                        targets,
-                                        "0.31.0",
-                                        1,
-                                    )
-
-                                    assert result.total == 3
-                                    assert len(result.created) == 3
-                                    assert result.failed == []
+                                assert result.total == 3
+                                assert len(result.created) == 3
+                                assert result.failed == []
 
     def test_create_batch_tickets_with_parent(self, tmp_path):
         """
@@ -366,39 +360,36 @@ class TestCreateBatchTickets:
         with patch("ticket_system.commands.bulk_create.get_tickets_dir") as mock_dir:
             mock_dir.return_value = tmp_path / "tickets"
 
-            with patch("ticket_system.commands.bulk_create.get_next_seq") as mock_seq:
-                mock_seq.return_value = 1
+            with patch("ticket_system.commands.bulk_create.iter_root_ticket_ids") as mock_ids:
+                mock_ids.return_value = iter([
+                    "0.31.0-W1-001.1",
+                    "0.31.0-W1-001.2",
+                ])
 
-                with patch("ticket_system.commands.bulk_create.format_ticket_id") as mock_format:
-                    mock_format.side_effect = [
-                        "0.31.0-W1-001.1",
-                        "0.31.0-W1-001.2",
-                    ]
+                with patch("ticket_system.commands.bulk_create._create_ticket_config") as mock_config:
+                    # mock config 須含 ticket_type（checklist 驗證 line 244 依賴），
+                    # 否則迴圈內 config["ticket_type"] KeyError 被捕捉為 failed（W1-040.1 修復）
+                    mock_config.return_value = {
+                        "parent_id": parent_id,
+                        "ticket_type": "IMP",
+                        "title": "子任務",
+                        "what": "目標",
+                    }
 
-                    with patch("ticket_system.commands.bulk_create._create_ticket_config") as mock_config:
-                        # mock config 須含 ticket_type（checklist 驗證 line 244 依賴），
-                        # 否則迴圈內 config["ticket_type"] KeyError 被捕捉為 failed（W1-040.1 修復）
-                        mock_config.return_value = {
-                            "parent_id": parent_id,
-                            "ticket_type": "IMP",
-                            "title": "子任務",
-                            "what": "目標",
-                        }
+                    with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter"):
+                        with patch("ticket_system.commands.bulk_create.create_ticket_body"):
+                            with patch("ticket_system.commands.bulk_create.get_ticket_path"):
+                                with patch("ticket_system.commands.bulk_create.save_ticket"):
+                                    result = _create_batch_tickets(
+                                        template_defaults,
+                                        targets,
+                                        "0.31.0",
+                                        1,
+                                        parent_id=parent_id,
+                                    )
 
-                        with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter"):
-                            with patch("ticket_system.commands.bulk_create.create_ticket_body"):
-                                with patch("ticket_system.commands.bulk_create.get_ticket_path"):
-                                    with patch("ticket_system.commands.bulk_create.save_ticket"):
-                                        result = _create_batch_tickets(
-                                            template_defaults,
-                                            targets,
-                                            "0.31.0",
-                                            1,
-                                            parent_id=parent_id,
-                                        )
-
-                                        assert result.total == 2
-                                        assert len(result.created) == 2
+                                    assert result.total == 2
+                                    assert len(result.created) == 2
 
     def test_create_batch_tickets_wave_seq_allocation(self, tmp_path):
         """
@@ -412,32 +403,24 @@ class TestCreateBatchTickets:
         with patch("ticket_system.commands.bulk_create.get_tickets_dir") as mock_dir:
             mock_dir.return_value = tmp_path / "tickets"
 
-            with patch("ticket_system.commands.bulk_create.get_next_seq") as mock_seq:
-                mock_seq.return_value = 5
+            with patch("ticket_system.commands.bulk_create.iter_root_ticket_ids") as mock_ids:
+                mock_ids.return_value = (f"0.31.0-W1-{seq:03d}" for seq in range(5, 8))
 
-                seq_counter = [5]
+                with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter"):
+                    with patch("ticket_system.commands.bulk_create.create_ticket_body"):
+                        with patch("ticket_system.commands.bulk_create.get_ticket_path"):
+                            with patch("ticket_system.commands.bulk_create.save_ticket"):
+                                result = _create_batch_tickets(
+                                    template_defaults,
+                                    targets,
+                                    "0.31.0",
+                                    1,
+                                )
 
-                def format_ticket_id_side_effect(version, wave, seq):
-                    return f"{version}-W{wave}-{seq:03d}"
-
-                with patch("ticket_system.commands.bulk_create.format_ticket_id") as mock_format:
-                    mock_format.side_effect = format_ticket_id_side_effect
-
-                    with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter"):
-                        with patch("ticket_system.commands.bulk_create.create_ticket_body"):
-                            with patch("ticket_system.commands.bulk_create.get_ticket_path"):
-                                with patch("ticket_system.commands.bulk_create.save_ticket"):
-                                    result = _create_batch_tickets(
-                                        template_defaults,
-                                        targets,
-                                        "0.31.0",
-                                        1,
-                                    )
-
-                                    assert len(result.created) == 3
-                                    # 驗證 ID 格式正確
-                                    for ticket_id in result.created:
-                                        assert "0.31.0-W1-" in ticket_id
+                                assert len(result.created) == 3
+                                # 驗證 ID 格式正確
+                                for ticket_id in result.created:
+                                    assert "0.31.0-W1-" in ticket_id
 
     def test_create_batch_tickets_partial_failure(self, tmp_path):
         """
@@ -451,30 +434,32 @@ class TestCreateBatchTickets:
         with patch("ticket_system.commands.bulk_create.get_tickets_dir") as mock_dir:
             mock_dir.return_value = tmp_path / "tickets"
 
-            with patch("ticket_system.commands.bulk_create.get_next_seq") as mock_seq:
-                mock_seq.return_value = 1
+            with patch("ticket_system.commands.bulk_create.iter_root_ticket_ids") as mock_ids:
+                mock_ids.return_value = iter([
+                    "0.31.0-W1-001",
+                    "0.31.0-W1-002",
+                    "0.31.0-W1-003",
+                ])
 
-                with patch("ticket_system.commands.bulk_create.format_ticket_id") as mock_format:
-                    mock_format.side_effect = [
-                        "0.31.0-W1-001",
-                        ValueError("序號分配失敗"),  # 模擬第二個失敗
-                        "0.31.0-W1-003",
+                with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter") as mock_fm:
+                    mock_fm.side_effect = [
+                        MagicMock(),
+                        ValueError("建立票失敗"),  # 模擬第二個失敗
+                        MagicMock(),
                     ]
+                    with patch("ticket_system.commands.bulk_create.create_ticket_body"):
+                        with patch("ticket_system.commands.bulk_create.get_ticket_path"):
+                            with patch("ticket_system.commands.bulk_create.save_ticket"):
+                                result = _create_batch_tickets(
+                                    template_defaults,
+                                    targets,
+                                    "0.31.0",
+                                    1,
+                                )
 
-                    with patch("ticket_system.commands.bulk_create.create_ticket_frontmatter"):
-                        with patch("ticket_system.commands.bulk_create.create_ticket_body"):
-                            with patch("ticket_system.commands.bulk_create.get_ticket_path"):
-                                with patch("ticket_system.commands.bulk_create.save_ticket"):
-                                    result = _create_batch_tickets(
-                                        template_defaults,
-                                        targets,
-                                        "0.31.0",
-                                        1,
-                                    )
-
-                                    assert result.total == 3
-                                    assert len(result.created) == 2
-                                    assert len(result.failed) == 1
+                                assert result.total == 3
+                                assert len(result.created) == 2
+                                assert len(result.failed) == 1
 
 
 class TestExecuteCommand:

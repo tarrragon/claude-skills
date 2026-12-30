@@ -67,6 +67,7 @@ from ticket_system.lib.command_lifecycle_messages import (
 )
 from ticket_system.lib.chain_analyzer import ChainAnalyzer, Recommendation
 from ticket_system.lib.ticket_ops import (
+    explicit_version_rejected,
     load_and_validate_ticket,
     resolve_ticket_path,
     resolve_id_from_ref,
@@ -1667,6 +1668,13 @@ def _execute_next_handoff(args: argparse.Namespace) -> int:
 
 def execute(args: argparse.Namespace) -> int:
     """執行 handoff 命令"""
+    # 明示的版本與來源票的 version 欄位不符：不執行（各模式共用）
+    if explicit_version_rejected(
+        getattr(args, "version", None),
+        [getattr(args, "ticket_id", None), getattr(args, "from_ticket_id", None)],
+    ):
+        return 1
+
     # --next 與 --auto 互斥檢查
     next_target = getattr(args, "next", None)
     if next_target and getattr(args, "auto", False):

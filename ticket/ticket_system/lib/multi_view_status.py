@@ -33,7 +33,7 @@ ALLOWED_VALUES = frozenset({"reviewed", "skipped", "n_a"})
 REASON_MIN_LEN = 10
 
 def iter_field_lines(section: str) -> list:
-    """回傳章節內全部 multi_view_status 欄位行（定義同 gate）。
+    """回傳章節內全部可覆寫的 multi_view_status 欄位行（定位與 gate 同一份定義）。
 
     呼叫時才載入：共用檔損毀只影響本命令，不影響其他 ticket 子命令。
     """
@@ -41,7 +41,7 @@ def iter_field_lines(section: str) -> list:
     spec = importlib.util.spec_from_file_location("_multi_view_field_ssot", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.iter_field_lines(section)
+    return module.iter_writable_fields(section, allowed_values=ALLOWED_VALUES)
 
 
 def validate_new_value(value: str) -> Tuple[bool, Optional[str]]:

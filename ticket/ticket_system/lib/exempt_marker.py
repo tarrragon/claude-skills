@@ -46,9 +46,9 @@ ERR_MESSAGE_MAP = {
     ),
     "reason-too-short": f"Exempt reason 太短（< {REASON_MIN_LEN} 字元）",
     "baseline-need-number": "baseline-gated 類別的 reason 必須含數字（量化基線）",
-    "ticket-tracked-need-id": "ticket-tracked 類別的 reason 必須含 W{wave}-{seq} 格式 ticket ID",
+    "ticket-tracked-need-id": "ticket-tracked 類別的 reason 必須含 ticket ID（新舊格式皆可）",
     "rule-quote-need-path": "rule-quote 類別的 reason 必須含規則檔案路徑（.claude/rules/ 或 .claude/pm-rules/）",
-    "history-need-anchor": "history 類別的 reason 必須含 W{wave}-{seq} 格式 ticket ID 作歷史錨點",
+    "history-need-anchor": "history 類別的 reason 必須含 ticket ID（新舊格式皆可）作歷史錨點",
 }
 
 

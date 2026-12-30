@@ -78,7 +78,7 @@ HOOK_REJECTION_GUIDANCE = (
     "[NEXT] 提交被事件層守衛中止；不得改走 fallback，也不要原樣立即重跑；"
     "依上方守衛訊息處置後重新提交（內容被拒時修正內容，合併閘門持有名額時等名額釋放）。"
 )
-# 提交前檢查（hook 測試、tracking_schema）擋下：同屬判準性，處置是修正內容。
+# 提交前檢查（hook 測試）擋下：同屬判準性，處置是修正內容。
 GATE_REJECTION_GUIDANCE = (
     "[NEXT] 提交前檢查未通過，未提交；不得改走 fallback（裸 git commit），"
     "也不要原樣重跑；依上方訊息修正後重新提交。"
@@ -87,9 +87,6 @@ GATE_REJECTION_GUIDANCE = (
 GUARD_SCOPE_MODULE = "hooks/bare_commit_guard/staged_scope.py"
 GUARD_MESSAGES_MODULE = "hooks/bare_commit_guard/messages.py"
 HOOK_TEST_GATE = ".claude/hooks/hooks-test-gate-hook.py"
-SCHEMA_GATE = ".claude/hooks/tracking-schema-json-staleness-guard-hook.py"
-SCHEMA_SOURCE = ".claude/skills/doc/doc_system/core/tracking_schema.py"
-SCHEMA_JSON = ".claude/skills/doc/doc_system/core/tracking_schema.json"
 _HOOK_FILE_RE = re.compile(r"\.claude/hooks/([\w.\-]+\.py)")
 GUARD_RELAY_HEADER = "[track commit] reference-transaction 輸出："
 # 環境性失敗：隔離索引機制本身故障，範圍判準已通過。
@@ -434,48 +431,14 @@ def _hook_test_block(files: List[str], repo_root: str) -> Optional[str]:
     return None
 
 
-def _schema_block(files: List[str], repo_root: str) -> Optional[str]:
-    """清單含 tracking_schema.py 時比對 JSON 是否過期；應阻擋時回傳訊息。
-
-    預期值無法計算、判定無法執行時 fail-open：放行並在 stderr 印原因。
-    """
-    if SCHEMA_SOURCE not in files:
-        return None
-    # hook 的 logger 只把 CRITICAL 送 stderr；放行原因是 WARNING，另掛輸出
-    relay = logging.StreamHandler(sys.stderr)
-    relay.setLevel(logging.WARNING)
-    relay.setFormatter(logging.Formatter("[track commit] %(message)s"))
-    try:
-        gate = _load_gate_module(SCHEMA_GATE, repo_root)
-        if gate is None:
-            return None
-        logger = gate.setup_hook_logging(gate.HOOK_NAME)
-        logger.info("track commit 呼叫判定：%s", SCHEMA_SOURCE)
-        logger.addHandler(relay)
-        try:
-            root = Path(repo_root)
-            load_committed = None
-            if SCHEMA_JSON not in files:
-                # 清單沒有 JSON：提交後沿用 HEAD 版本
-                load_git_schema = gate.load_git_schema
-                load_committed = lambda: load_git_schema(root, "HEAD", logger)  # noqa: E731
-            return gate.evaluate_schema_staleness(root, logger, load_committed)
-        finally:
-            logger.removeHandler(relay)
-    except (Exception, SystemExit) as exc:  # noqa: BLE001 — 沿用原 hook 的 fail-open，原因寫 stderr
-        sys.stderr.write(
-            f"[track commit] tracking_schema 過期檢查無法執行，放行：{type(exc).__name__}: {exc}\n")
-        return None
-
-
 def _pre_commit_blocks(files: List[str], repo_root: str) -> List[str]:
     """提交前檢查的阻擋訊息；全部通過或清單不含相關檔案時為空清單。
 
-    這兩類檔在 `git commit` 路徑由 PreToolUse hook 檢查；本命令不含該字面，
+    hook 檔在 `git commit` 路徑由 PreToolUse hook 檢查；本命令不含該字面，
     故以自己的檔案清單直接呼叫同一判定函式。
     """
-    blocks = (_hook_test_block(files, repo_root), _schema_block(files, repo_root))
-    return [b for b in blocks if b]
+    block = _hook_test_block(files, repo_root)
+    return [block] if block else []
 
 
 def _relay_guard_stderr(result: Dict[str, object]) -> None:
@@ -506,7 +469,7 @@ def _file_fingerprint(path: str) -> Tuple[bool, str]:
 def _commit_if_unchanged(paths: List[str], repo_root: str) -> Callable[..., Dict[str, object]]:
     """包住 ``commit_files_isolated``：第二次以後的嘗試先核對 ``paths`` 未變。
 
-    提交前三項檢查只涵蓋呼叫本函式當下的內容，而每次嘗試都重讀工作區；重試期間
+    提交前檢查只涵蓋呼叫本函式當下的內容，而每次嘗試都重讀工作區；重試期間
     被改即回傳不可重試的失敗（訊息不含鎖或 CAS 字樣），由呼叫端要求重跑。
     """
 

@@ -102,6 +102,53 @@ def test_quoted_why_text_with_dollar_not_blocked(capsys):
     ) is None
 
 
+NEW_TAG = "K7M"
+
+
+@pytest.mark.parametrize("digits", ["", "0", "00", "004"])
+@pytest.mark.parametrize("expansion", ["$i", "${i}", "$(echo $i)", "`echo $i`"])
+def test_truncated_new_format_id_blocked(digits, expansion, capsys):
+    """新格式流水號被展開截斷（不足 4 位）時，字面不成完整票號，仍須擋下。"""
+    module = _load()
+    token = f"{NEW_TAG}-{digits}"
+    command = f"for i in 1 2 3; do ticket track complete {token}{expansion}; done"
+
+    with pytest.raises(SystemExit) as exc:
+        module._extract_ticket_ids_or_skip("Bash", command, LOG)
+
+    assert exc.value.code == module.EXIT_BLOCK
+    output = json.loads(capsys.readouterr().out)["hookSpecificOutput"]
+    assert output["permissionDecision"] == "deny"
+    assert token + expansion[0] in output["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize("suffix", ["$i", ".$i", ".`echo $i`"])
+def test_complete_new_format_id_followed_by_expansion_blocked(suffix):
+    """完整新格式票號後接展開由既有分支命中。"""
+    module = _load()
+    token = f"{NEW_TAG}-0042"
+    found = module._find_expanded_ticket_id(f"ticket track complete {token}{suffix}")
+    assert found is not None and found.startswith(token)
+
+
+@pytest.mark.parametrize(
+    "argument",
+    [
+        "GPT-$n",  # 不含數字，不是標籤
+        "W10-$n",  # W 接數字是舊短號的波次
+        f"X{NEW_TAG}-00$n",  # 前接英數
+        f"x_{NEW_TAG}-00$n",  # 前接底線
+        f"a-{NEW_TAG}-00$n",  # 前接連字號
+        f"'{NEW_TAG}-00$n'",  # 單引號內不展開
+        f"{NEW_TAG}-0042",  # 完整字面票號
+    ],
+)
+def test_non_truncated_new_format_not_blocked(argument):
+    """對照：不是被展開截斷的新格式票號時，不由此檢查擋下。"""
+    module = _load()
+    assert module._find_expanded_ticket_id(f"ticket track complete {argument}") is None
+
+
 def test_literal_parent_with_open_children_still_blocked(root):
     """正向對照：字面 complete 父票且子票未完成，仍被 children 檢查擋下。"""
     module = _load()

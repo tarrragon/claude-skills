@@ -309,12 +309,12 @@ ticket track restore <id> --reason <text> [--as <agent>]
 
 ```bash
 ticket track add-exempt-marker <id> --section "Solution" --match "命中行的文字子字串" \
-  --category ticket-tracked --reason "W<wave>-<seq> hook 訊息改善"
+  --category ticket-tracked --reason "<票號> hook 訊息改善"
 ```
 
 `--match` 是文字比對定位（非行號——行號隨後續編輯漂移）：命中恰好一行才寫入；0 命中或多重命中一律拒絕並回報候選行，要求提供更精確的 `--match` 收窄。marker 固定插入為命中行的**前一行**（獨立新行），與 `phase4-decision-enforcement-hook` 的豁免距離規則（同行或前 1 行生效）一致。
 
-`--category` 限定 `tdd-transition` / `baseline-gated` / `ticket-tracked` / `user-override` / `rule-quote` / `history`，`--reason` 格式驗證與該 hook 同規則：`baseline-gated` 需含數字；`ticket-tracked` / `history` 需含 `W{wave}-{seq}` ticket ID；`rule-quote` 需含 `.claude/rules/` 或 `.claude/pm-rules/` 路徑。
+`--category` 限定 `tdd-transition` / `baseline-gated` / `ticket-tracked` / `user-override` / `rule-quote` / `history`，`--reason` 格式驗證與該 hook 同規則：`baseline-gated` 需含數字；`ticket-tracked` / `history` 需含 ticket ID（新舊格式皆可）；`rule-quote` 需含 `.claude/rules/` 或 `.claude/pm-rules/` 路徑。
 
 **防濫用**：本命令不能憑空產生新內容、只能指向既有行；marker 是否真正生效仍由 `phase4-decision-enforcement-hook` 於 phase4 轉換 / complete 時重新掃描判定，本命令不繞過該把關層。Status precondition 與 auto-commit 副作用與 `append-log` 同（見上「append-log 副作用」）。
 

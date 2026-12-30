@@ -1,10 +1,9 @@
-"""track commit 提交 hook 檔、tracking_schema.py 前的兩項檢查。
+"""track commit 提交 hook 檔前的 hook 測試檢查。
 
-真實 git repo 與真實的兩支 hook 模組；只有 `uv` 換成假執行檔，由 fake-uv/ 下的檔案
+真實 git repo 與真實的 hook 模組；只有 `uv` 換成假執行檔，由 fake-uv/ 下的檔案
 決定結束碼與輸出，並把每次呼叫記在 calls，供斷言有沒有啟動子行程。
 """
 import argparse
-import json
 import shutil
 import subprocess
 import sys
@@ -23,20 +22,14 @@ HOOK = ".claude/hooks/foo-hook.py"
 HOOK_TEST = ".claude/hooks/tests/test_foo_hook.py"
 UNTESTED_HOOK = ".claude/hooks/bar-hook.py"
 SCHEMA_PY = ".claude/skills/doc/doc_system/core/tracking_schema.py"
-SCHEMA_JSON = ".claude/skills/doc/doc_system/core/tracking_schema.json"
 TEST_GATE = ".claude/hooks/hooks-test-gate-hook.py"
-SCHEMA_GATE = ".claude/hooks/tracking-schema-json-staleness-guard-hook.py"
 
 RETRY_TEXT = "請先重跑本命令"
-REGEN_COMMAND = "doc schema export"
 
 FAKE_UV = """#!/bin/sh
 dir="{state}"
 echo "$PWD $*" >> "$dir/calls"
-case "$*" in
-  *pytest*) cat "$dir/pytest.out"; exit "$(cat "$dir/pytest.rc")" ;;
-  *) cat "$dir/schema.out"; exit "$(cat "$dir/schema.rc")" ;;
-esac
+cat "$dir/pytest.out"; exit "$(cat "$dir/pytest.rc")"
 """
 
 
@@ -59,15 +52,10 @@ class _Uv:
         self.state = state
         state.mkdir()
         self.pytest(0, "1 passed in 0.01s")
-        self.schema(0, {"v": 1})
 
     def pytest(self, rc, out):
         (self.state / "pytest.rc").write_text(str(rc))
         (self.state / "pytest.out").write_text(out + "\n")
-
-    def schema(self, rc, data):
-        (self.state / "schema.rc").write_text(str(rc))
-        (self.state / "schema.out").write_text(json.dumps(data))
 
     @property
     def calls(self):
@@ -90,14 +78,12 @@ def uv(tmp_path, monkeypatch):
 def repo(tmp_path, monkeypatch, uv):
     root = tmp_path / "repo"
     (root / ".claude" / "hooks").mkdir(parents=True)
-    for rel in (TEST_GATE, SCHEMA_GATE):
-        shutil.copy(CLAUDE_DIR.parent / rel, root / rel)
+    shutil.copy(CLAUDE_DIR.parent / TEST_GATE, root / TEST_GATE)
     shutil.copytree(CLAUDE_DIR / "lib", root / ".claude" / "lib",
                     ignore=shutil.ignore_patterns("tests", "__pycache__"))
     for rel in (PLAIN, HOOK, UNTESTED_HOOK, SCHEMA_PY):
         _write(root, rel, "a = 1\n")
     _write(root, HOOK_TEST, "def test_x():\n    pass\n")
-    _write(root, SCHEMA_JSON, json.dumps({"v": 1}))
     _git(root, "init", "-q")
     _git(root, "config", "user.name", "t")
     _git(root, "config", "user.email", "t@example.invalid")
@@ -168,6 +154,14 @@ def test_plain_file_starts_no_subprocess(repo, uv, capsys, monkeypatch):
     assert uv.calls == []
 
 
+def test_tracking_schema_commits_without_subprocess(repo, uv, capsys):
+    head = _git(repo, "rev-parse", "HEAD")
+    rc, out, _err = _commit(capsys, SCHEMA_PY)
+    assert rc == 0, out
+    assert _git(repo, "rev-parse", "HEAD") != head
+    assert uv.calls == []
+
+
 def test_untested_hook_commits_with_reminder(repo, uv, capsys):
     rc, _out, err = _commit(capsys, UNTESTED_HOOK)
     assert rc == 0
@@ -181,58 +175,6 @@ def test_deleted_hook_is_not_judged(repo, uv, capsys):
     rc, out, _err = _commit(capsys, HOOK)
     assert rc == 0, out
     assert uv.calls == []
-
-
-def test_stale_schema_json_blocks(repo, uv, capsys):
-    uv.schema(0, {"v": 2})
-    head = _git(repo, "rev-parse", "HEAD")
-    rc, out, _err = _commit(capsys, SCHEMA_PY)
-    _assert_rejected(repo, head, rc, out)
-    assert REGEN_COMMAND in out
-
-
-def test_synced_schema_json_commits(repo, uv, capsys):
-    rc, out, _err = _commit(capsys, SCHEMA_PY)
-    assert rc == 0, out
-    assert len(uv.calls) == 1
-
-
-def test_schema_expected_value_unavailable_fails_open(repo, uv, capsys):
-    uv.schema(3, {})
-    rc, out, err = _commit(capsys, SCHEMA_PY)
-    assert rc == 0, out
-    assert "無法計算預期 schema" in err
-
-
-def _assert_json_omitted(repo, head, rc, out):
-    _assert_rejected(repo, head, rc, out)
-    assert "不在本次提交內" in out and f"檔案清單加上 {SCHEMA_JSON}" in out
-
-
-def test_regenerated_schema_json_not_listed_blocks(repo, uv, capsys):
-    uv.schema(0, {"v": 2})
-    _write(repo, SCHEMA_JSON, json.dumps({"v": 2}))
-    head = _git(repo, "rev-parse", "HEAD")
-    rc, out, _err = _commit(capsys, SCHEMA_PY)
-    _assert_json_omitted(repo, head, rc, out)
-
-
-def test_regenerated_schema_json_listed_commits(repo, uv, capsys):
-    uv.schema(0, {"v": 2})
-    _write(repo, SCHEMA_JSON, json.dumps({"v": 2}))
-    rc, out, _err = _commit(capsys, SCHEMA_PY, SCHEMA_JSON)
-    assert rc == 0, out
-    assert json.loads(_git(repo, "show", f"HEAD:{SCHEMA_JSON}")) == {"v": 2}
-
-
-def test_commit_files_regenerated_schema_json_not_listed_blocks(repo, uv, capsys):
-    _git(repo, "checkout", "-q", "-b", "feat")  # 保護分支上 commit-files 不收核心 .py
-    uv.schema(0, {"v": 2})
-    _write(repo, SCHEMA_JSON, json.dumps({"v": 2}))
-    head = _git(repo, "rev-parse", "HEAD")
-    rc = tc.execute_commit_files(
-        argparse.Namespace(message="m", files=[SCHEMA_PY], worktree=None))
-    _assert_json_omitted(repo, head, rc, capsys.readouterr().out)
 
 
 # 舊版 hook：能載入、能建 logger，但沒有判定函式
@@ -249,28 +191,11 @@ def test_hook_judgement_unavailable_fails_closed(repo, uv, capsys, body):
     assert "無法執行" in out
 
 
-def test_schema_judgement_unavailable_fails_open(repo, uv, capsys):
-    _write(repo, SCHEMA_GATE, "raise RuntimeError('boom')\n")
-    rc, out, err = _commit(capsys, SCHEMA_PY)
+def test_missing_gate_file_is_skipped_visibly(repo, uv, capsys):
+    (repo / TEST_GATE).unlink()
+    rc, out, err = _commit(capsys, HOOK)
     assert rc == 0, out
-    assert "boom" in err
-
-
-@pytest.mark.parametrize("gate,target", [(TEST_GATE, HOOK), (SCHEMA_GATE, SCHEMA_PY)])
-def test_missing_gate_file_is_skipped_visibly(repo, uv, capsys, gate, target):
-    (repo / gate).unlink()
-    rc, out, err = _commit(capsys, target)
-    assert rc == 0, out
-    assert gate in err and "略過" in err
-
-
-def test_both_blocks_are_reported_together(repo, uv, capsys):
-    uv.pytest(1, "1 failed in 0.01s")
-    uv.schema(0, {"v": 2})
-    head = _git(repo, "rev-parse", "HEAD")
-    rc, out, _err = _commit(capsys, HOOK, SCHEMA_PY)
-    _assert_rejected(repo, head, rc, out)
-    assert "測試紅燈" in out and REGEN_COMMAND in out
+    assert TEST_GATE in err and "略過" in err
 
 
 def test_worktree_files_are_judged_in_the_worktree(repo, uv, capsys, tmp_path):

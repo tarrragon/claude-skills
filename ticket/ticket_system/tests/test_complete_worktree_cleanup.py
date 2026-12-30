@@ -510,3 +510,17 @@ def test_state_write_failure_does_not_block_completion(repo, monkeypatch, capsys
     ]
     assert len(reasons) == 1 and "disk full" in reasons[0]
     assert _dispatch_ids(repo) == [T1]
+
+
+@pytest.mark.parametrize("same_in_main", [False, True])
+def test_env_file_only_in_worktree_keeps_it(repo, capsys, same_in_main):
+    worktree = _add_worktree(repo, T1)
+    exclude = repo / ".git" / "info" / "exclude"
+    exclude.parent.mkdir(exist_ok=True)
+    exclude.write_text(".env\n", encoding="utf-8")
+    for root in (worktree, repo) if same_in_main else (worktree,):
+        (root / ".env").write_text("S=1", encoding="utf-8")
+    assert _complete() == 0
+    assert worktree.exists() is not same_in_main
+    out = capsys.readouterr().out
+    assert ("略過：" in out and ".env" in out) is not same_in_main

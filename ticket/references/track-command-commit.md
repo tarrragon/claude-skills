@@ -54,18 +54,16 @@ ticket track commit-files -F <訊息檔> --worktree <worktree 絕對路徑> -- <
 
 **append-only 共用檔只提交本票的行**：輸入含 `docs/work-logs/topic-assignments.txt` 或票所屬版本工作日誌時，這兩檔不整檔 stage，改以 `commit_files_isolated` 的 `append_lines` 提交「HEAD 各行 + 本票新增的行」。本票的行 = 工作區相對 HEAD 新增、且 topic 行首欄等於票 ID／工作日誌行含票 ID（整詞比對，不命中較長 ID 前綴與 `.N` 子票）者；他票未提交的行留在工作區。共用檔無本票的行時不提交該檔並輸出 `[INFO]`；整批只剩這類檔且全無本票的行時 exit 0 不提交。只剩共用檔有本票的行時，以票自身 md 作主路徑（`commit_files_isolated` 在 paths 為空時直接回 empty、不處理 `append_lines`）；票面不存在於 repo root（例如 `--worktree`）則報錯。副作用：共用檔內對 HEAD 既有行的修改或刪除不會被本命令提交。
 
-### 提交前檢查：hook 測試與 tracking_schema
+### 提交前檢查：hook 測試
 
-範圍判準通過、目錄展開之後，本命令依提交清單做兩項檢查，判定函式與 `git commit` 路徑的 hook 相同。任一項擋下即結束碼 1、不提交；清單不含這兩類檔時不載入判定模組。帶 `--worktree` 時以該 worktree 的檔案與測試判定。
+範圍判準通過、目錄展開之後，本命令依提交清單做 hook 測試檢查，判定函式與 `git commit` 路徑的 hook 相同。擋下即結束碼 1、不提交；清單不含這類檔時不載入判定模組。帶 `--worktree` 時以該 worktree 的檔案與測試判定。`tracking_schema.json` 是否過期由 doc skill 的 `test_schema_export.py` 在合併閘門檢查。
 
 | 清單含 | 檢查 | 擋下的條件 | 判定無法執行時 |
 |--------|------|-----------|---------------|
 | `.claude/hooks/` 直接子層的 `*.py`（已刪除者不計） | 跑依命名慣例對應的測試檔 | 測試紅燈，或單檔逾時 | 阻擋並印原因 |
-| `.claude/skills/doc/doc_system/core/tracking_schema.py` | 比對提交後的 `tracking_schema.json` 與重新計算的內容：JSON 在清單內時看磁碟，不在時看 HEAD | JSON 過期、不存在，或已重產但未列入清單 | 放行，原因印在 stderr |
-
 - 沒有對應測試的 hook 檔照常提交，提醒印在 stderr。判定用的 hook 檔不存在時略過該項並印一行。
 - 檢查以清單為準：列入的 hook 檔即使內容與 HEAD 相同也會跑測試。測試總預算 100 秒，呼叫端的逾時須大於此值。
-- 擋下後依訊息修正測試，或執行 `uv run --project .claude/skills/doc doc schema export` 重產 JSON，再重新提交；沒有略過用的旗標。`worktree merge`、rebase、cherry-pick 與直接寫入 ref 的提交不經這兩項檢查。
+- 擋下後依訊息修正測試，再重新提交；沒有略過用的旗標。`worktree merge`、rebase、cherry-pick 與直接寫入 ref 的提交不經這項檢查。
 
 ### 歸屬 trailer 自動補全
 
@@ -85,7 +83,7 @@ ticket track commit-files -F <訊息檔> --worktree <worktree 絕對路徑> -- <
 
 ### Fallback 條件
 
-僅當本命令發生**環境性失敗**（隔離索引的 git 步驟失敗、update-ref 撞鎖或 HEAD 競爭；撞鎖與 HEAD 競爭命令內已自動重試，仍失敗時先重跑本命令，持續失敗才降級）或不可用時，才降級為「精確 `git add` + `git diff --cached --name-only` 核對 + 裸 `git commit`」（無 pathspec / `--only` / `-o` / `-a`），見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七。**判準性拒絕不適用 fallback**（worktree 票面、where.files 未宣告、範圍外檔案、提交範圍自我驗證失敗）：這是命令在執行範圍保護，改走裸 commit 等於繞過；應停手回報 PM 以 set-where 補宣告或移除檔案。**守衛中止同屬判準性拒絕**（git 的 `reference-transaction` hook 中止 update-ref，輸出含 `ref updates aborted by hook`）：不得改走 fallback，原樣立即重跑也會再被擋；依輸出中的守衛訊息處置後重新提交，內容檢查命中時修正內容，合併閘門持有名額時等名額釋放。**提交前檢查擋下亦屬判準性拒絕**（見上方〈提交前檢查：hook 測試與 tracking_schema〉）：修正後重新提交，不得改走 fallback。輸入錯誤（ticket 不存在、`--worktree` 非 git 目錄）修正輸入後重跑本命令。拒絕訊息尾端的 `[NEXT]` 行即依此分類給出指示。本命令走隔離索引、全程不觸碰共用 index，是本框架消除「共用 index 被反覆吸入他票內容」風險的權威路徑，非 fallback 的替代品，不因方便而優先選 fallback。**並行度註記**：fallback 一旦選用即回到共用 index，`append-log`／`complete` 的隔離索引 CAS 可能已在同一視窗把 HEAD 往前推進，使 fallback 前已 `git add` 的 entry 相對新 HEAD 過期；裸 commit 前須先比對 `git show :<path>` 與 `git show HEAD:<path>`，判定過期則 `git restore --staged <path>` 後重新 add，見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七「版本邊界（過期 index 快照）」。
+僅當本命令發生**環境性失敗**（隔離索引的 git 步驟失敗、update-ref 撞鎖或 HEAD 競爭；撞鎖與 HEAD 競爭命令內已自動重試，仍失敗時先重跑本命令，持續失敗才降級）或不可用時，才降級為「精確 `git add` + `git diff --cached --name-only` 核對 + 裸 `git commit`」（無 pathspec / `--only` / `-o` / `-a`），見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七。**判準性拒絕不適用 fallback**（worktree 票面、where.files 未宣告、範圍外檔案、提交範圍自我驗證失敗）：這是命令在執行範圍保護，改走裸 commit 等於繞過；應停手回報 PM 以 set-where 補宣告或移除檔案。**守衛中止同屬判準性拒絕**（git 的 `reference-transaction` hook 中止 update-ref，輸出含 `ref updates aborted by hook`）：不得改走 fallback，原樣立即重跑也會再被擋；依輸出中的守衛訊息處置後重新提交，內容檢查命中時修正內容，合併閘門持有名額時等名額釋放。**提交前檢查擋下亦屬判準性拒絕**（見上方〈提交前檢查：hook 測試〉）：修正後重新提交，不得改走 fallback。輸入錯誤（ticket 不存在、`--worktree` 非 git 目錄）修正輸入後重跑本命令。拒絕訊息尾端的 `[NEXT]` 行即依此分類給出指示。本命令走隔離索引、全程不觸碰共用 index，是本框架消除「共用 index 被反覆吸入他票內容」風險的權威路徑，非 fallback 的替代品，不因方便而優先選 fallback。**並行度註記**：fallback 一旦選用即回到共用 index，`append-log`／`complete` 的隔離索引 CAS 可能已在同一視窗把 HEAD 往前推進，使 fallback 前已 `git add` 的 entry 相對新 HEAD 過期；裸 commit 前須先比對 `git show :<path>` 與 `git show HEAD:<path>`，判定過期則 `git restore --staged <path>` 後重新 add，見 `.claude/rules/core/bash-tool-usage-rules.md` 規則七「版本邊界（過期 index 快照）」。
 
 ### Exit code
 

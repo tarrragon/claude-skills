@@ -542,10 +542,10 @@ class MigrateMessages:
     CROSS_REFERENCES_UPDATED = "[OK] 已更新 {count} 個 Ticket 的交叉引用"
 
     # 命令參數 help 文字
-    ARG_SOURCE_ID = "來源 Ticket ID (格式: {version}-W{wave}-{seq})"
+    ARG_SOURCE_ID = "來源 Ticket ID (格式: <標籤>-<流水號>，舊票為 <版本>-W<波次>-<序號>)"
     ARG_TARGET_VERSION = "目標版本 (X.Y.Z，須已在 todolist.yaml 註冊)；票 ID 不變"
     ARG_CONFIG = "批量遷移配置檔案 (.yaml 或 .json)"
-    ARG_VERSION = "指定版本 (如不指定則自動偵測)"
+    ARG_VERSION = "來源票目前所在的版本（不是目標版本），可省略；與票不符時不執行"
     ARG_DRY_RUN = "預覽遷移結果，不實際執行"
     ARG_BACKUP = "遷移前備份（預設啟用）"
     ARG_NO_BACKUP = "停用備份"
@@ -593,6 +593,7 @@ class BulkCreateMessages:
     VERSION_NOT_DETECTED = "無法偵測版本"
     WAVE_INVALID = "Wave 編號無效"
     TARGETS_EMPTY = "目標清單為空"
+    TAG_UNAVAILABLE = "取不到票號標籤（原因見上方錯誤）"
 
     # _create_ticket_config 中的 what 欄位範本
     WHAT_TEMPLATE = "實作 {target}"

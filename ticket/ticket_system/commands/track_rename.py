@@ -34,6 +34,7 @@ SCALAR_REF_FIELDS = ("parent_id", "source_ticket", "closed_by")
 REPORT_ONLY_FRONTMATTER_FIELDS = ("discovered_during", "chain")
 WARN_JSON_GLOBS = (".claude/dispatch-active.json", ".claude/handoff/pending/*.json")
 EXIT_FAILED = 1
+_ID_FORMATS = "<標籤>-<流水號> 或 <版本>-W<波次>-<序號>"
 
 
 class RenameRefused(Exception):
@@ -167,16 +168,19 @@ def _aux_report(aux: List[AuxFile], pat: "re.Pattern") -> List[str]:
 
 
 def _check_new_id(deps: SimpleNamespace, old_id: str, new_id: str) -> List[str]:
-    """新號限制：格式合法、只換序號（版本前綴、波次、層級與父號不變）。"""
+    """新號限制：格式合法、只換序號（版本前綴與波次或標籤、層級與父號不變）。"""
     old_m, new_m = deps.id_re.match(old_id), deps.id_re.match(new_id)
     if not old_m or old_m.group(4):
-        return [f"舊號 {old_id} 格式不符（須為 <版本>-W<波次>-<序號>）"]
+        return [f"舊號 {old_id} 格式不符（須為 {_ID_FORMATS}）"]
     if not new_m or new_m.group(4):
-        return [f"新號 {new_id} 格式不符（須為 <版本>-W<波次>-<序號>，不含 slug）"]
+        return [f"新號 {new_id} 格式不符（須為 {_ID_FORMATS}，不含 slug）"]
     if old_id == new_id:
         return ["新號與舊號相同"]
-    if old_m.group(1, 2) != new_m.group(1, 2):
-        return [f"只能換序號：版本前綴與波次須相同（舊 {old_id}、新 {new_id}）"]
+    # 序號之前的部分：舊格式為版本與波次，新格式為標籤（版本與波次群組是 None）
+    if old_id[:old_m.start(3)] != new_id[:new_m.start(3)]:
+        rule = ("版本前綴與波次須相同" if old_m.group(1) and new_m.group(1)
+                else "標籤必須相同，且不能在新舊格式之間改號")
+        return [f"只能換序號：{rule}（舊 {old_id}、新 {new_id}）"]
     old_parts, new_parts = old_m.group(3).split("."), new_m.group(3).split(".")
     if len(old_parts) != len(new_parts) or old_parts[:-1] != new_parts[:-1]:
         return [f"只能換序號：層級與父號須相同，僅最後一段可變（舊 {old_id}、新 {new_id}）"]

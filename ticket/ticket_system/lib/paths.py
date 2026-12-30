@@ -517,10 +517,12 @@ def get_ticket_path(version: str, ticket_id: str) -> Path:
     取得 Ticket 檔案路徑
 
     優先傳回存在的 .md 檔案，次選 .yaml 檔案。
-    若都不存在，預設傳回 .md 路徑。
+    該版本目錄沒有時以票號查全域索引，命中即回傳；仍查無才傳回該版本目錄的
+    預設 .md 路徑。
 
     Args:
-        version: 版本號
+        version: 版本號，只是提示值：先看這個版本的目錄，不否決索引的結果。
+            使用者明示的 --version 由命令入口比對（ticket_ops.explicit_version_rejected）
         ticket_id: Ticket ID（不含副檔名）
 
     Returns:
@@ -543,30 +545,11 @@ def get_ticket_path(version: str, ticket_id: str) -> Path:
 
     # 直接路徑落空：票可能已搬出出生版本目錄，改走全域索引
     indexed = _find_ticket_path_in_global_index(ticket_id)
-    if indexed is not None and _frontmatter_version_matches(indexed, version):
+    if indexed is not None:
         return indexed
 
     # 預設返回 .md 路徑
     return md_path
-
-
-def _frontmatter_version_matches(ticket_path: Path, version: str) -> bool:
-    """索引命中的票，其 frontmatter version 須與呼叫者明示的 version 相符。
-
-    frontmatter 無 version 欄位或讀取失敗時視為相符（無從比對，不否決索引結果）。
-    """
-    try:
-        text = ticket_path.read_text(encoding="utf-8")
-    except OSError:
-        return True
-    if not text.startswith("---"):
-        return True
-    front = text.split("---", 2)[1] if text.count("---") >= 2 else ""
-    for line in front.splitlines():
-        if line.startswith("version:"):
-            found = line.split(":", 1)[1].strip().strip("'\"")
-            return found.lstrip("v") == version.lstrip("v")
-    return True
 
 
 def _find_ticket_path_in_global_index(ticket_id: str) -> Optional[Path]:

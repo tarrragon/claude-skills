@@ -56,7 +56,6 @@ from ticket_system.lib.command_tracking_messages import (
 from ticket_system.lib.ambiguous_prefix import register_ambiguous_prefix
 from ticket_system.lib.acceptance_parser import parse_acceptance_items
 from ticket_system.lib.ticket_id_allocator import (
-    resolve_id_prefix_version,
     resolve_ticket_id_and_wave,
 )
 from ticket_system.lib.field_validators import (
@@ -731,10 +730,9 @@ def _build_and_save_ticket(
     tickets_dir.mkdir(parents=True, exist_ok=True)
     ticket_path = get_ticket_path(version, ticket_id)
 
-    # 落盤前存在性檢查：create 只能新增，不可覆寫既有 ticket。get_next_seq
-    # 的三來源聯集（本地 ∪ main ref ∪ sibling worktree）理論上保證 candidate
-    # 不撞已知來源，但掃描完成到落盤之間仍有極短時間窗，且降級分支（sibling
-    # worktree 掃描失敗 / 非 git 環境鎖亦降級）下該保證會弱化。此處作最後一道
+    # 落盤前存在性檢查：create 只能新增，不可覆寫既有 ticket。取號的掃描聯集
+    # 理論上保證 candidate 不撞已知來源，但掃描完成到落盤之間仍有極短時間窗，
+    # 且降級分支（某掃描來源失敗 / 鎖降級）下該保證會弱化。此處作最後一道
     # 防線：若目標路徑已存在，一律拒絕覆寫並清楚報錯，不靜默覆寫既有內容
     # （quality-baseline 規則 4：異常必須可觀測）。顯式 --seq 模式已在更早的
     # resolve_ticket_id_and_wave 檢查過存在性，故此處命中只會是 auto-seq
@@ -1392,15 +1390,9 @@ def execute(args: argparse.Namespace) -> int:
 
     # IMP-072 方案 A：Step 1（ID 分配）到 Step 3（落盤）之間原本無鎖，跨
     # process / 跨 session 並行 create 會同讀相同 max seq 配出同一 ID，後寫者
-    # 靜默覆寫前者。目錄級 fcntl lock 將整段臨界區序列化；lock 取得失敗時
+    # 靜默覆寫前者。全 repo 一把的 fcntl lock 將整段臨界區序列化；lock 取得失敗時
     # graceful degradation（stderr warn + 無鎖續行），不阻斷單 process create。
-    # 鎖定「票號前綴版本」的目錄：backlog 根票以 active 版本為前綴取號，須與該版本的
-    # 一般 create 序列化，否則兩邊同讀相同 max seq。無前綴版本時（無 active）退回自身目錄，
-    # 由 resolve_ticket_id_and_wave 報錯。
-    lock_version = (
-        version if args.parent else (resolve_id_prefix_version(version) or version)
-    )
-    with create_id_allocation_lock(get_tickets_dir(lock_version)):
+    with create_id_allocation_lock(get_tickets_dir(version)):
         # Step 1: 解析版本和 Ticket ID
         resolved = resolve_ticket_id_and_wave(args, version)
         if resolved is None:
@@ -1524,7 +1516,7 @@ def execute(args: argparse.Namespace) -> int:
             # add+commit，不僅 add。
             # graceful degrade：非 git repo / index.lock 競爭 / commit 失敗
             # → create 仍 exit 0 + stderr 警告，body 已由 save_ticket 落於
-            # working tree。
+            # working tree。非 git repo 只有子票走得到這裡（根票取不到標籤即失敗）。
             #
             # 票面受損時（ticket_intact=False）略過 auto-commit：commit
             # 一個已知受損的檔案等於把破壞永久寫入 git 歷史，且會誤導後續

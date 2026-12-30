@@ -9,7 +9,7 @@ validate_version_registered 會 hard-fail（VERSION_NOT_REGISTERED），導致�
 
 Mock 策略（Sociable Unit Tests，比照 test_create_source_ticket.py）：
 - Unit = Module：execute 與其使用的 validator/loader/builder 視為一個 module
-- Mock 外部邊界：檔案 I/O（load_ticket / list_tickets / get_next_seq /
+- Mock 外部邊界：檔案 I/O（load_ticket / list_tickets / get_next_tagged_seq /
   get_next_child_seq / _build_and_save_ticket / get_ticket_path /
   update_parent_children）
 - 不 mock extract_version_from_ticket_id（內層純函式，驗證真實解析行為）
@@ -104,8 +104,8 @@ def _install_common_mocks(monkeypatch, *, parent_ticket=None):
         lambda v, pid, tid: True,
     )
     monkeypatch.setattr(
-        "ticket_system.lib.ticket_id_allocator.get_next_seq",
-        lambda v, w: 1,
+        "ticket_system.lib.ticket_id_allocator.get_next_tagged_seq",
+        lambda tag: 1,
     )
     monkeypatch.setattr(
         "ticket_system.lib.ticket_id_allocator.get_next_child_seq",

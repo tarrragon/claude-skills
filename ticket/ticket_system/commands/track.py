@@ -11,7 +11,7 @@ if __name__ == "__main__":
 
 
 import argparse
-from typing import Optional
+from typing import List, Optional
 
 
 def _parse_wave_arg(value: str) -> int:
@@ -43,6 +43,7 @@ from ticket_system.lib.ticket_loader import (
     resolve_version,
     require_version,
 )
+from ticket_system.lib.ticket_ops import explicit_version_rejected
 from ticket_system.lib.ticket_validator import extract_version_from_ticket_id
 from ticket_system.lib.ambiguous_prefix import register_ambiguous_prefix
 from ticket_system.lib.messages import (
@@ -613,6 +614,20 @@ def _create_command_handlers() -> dict:
 _TICKET_ID_ARG_NAMES = ("ticket_id", "child_id", "parent_id", "ticket_ids")
 
 
+# rename 的舊號只用於比對明示的 --version，不作為版本來源（rename 自行全域找檔）
+_VERSION_CHECKED_ARG_NAMES = (*_TICKET_ID_ARG_NAMES, "old_id")
+
+
+def _positional_ticket_ids(args: argparse.Namespace) -> List[str]:
+    """列出命令位置參數指定的全部票號（batch-* 的逗號清單逐一展開）。"""
+    ids: List[str] = []
+    for name in _VERSION_CHECKED_ARG_NAMES:
+        raw = getattr(args, name, None)
+        if raw:
+            ids.extend(part.strip() for part in str(raw).split(",") if part.strip())
+    return ids
+
+
 def _ticket_id_arg_version(args: argparse.Namespace) -> Optional[str]:
     """從命令的 ticket ID 位置參數解析版本；解析不出時回傳 None（退回自動偵測）。"""
     for name in _TICKET_ID_ARG_NAMES:
@@ -656,6 +671,10 @@ def execute(args: argparse.Namespace) -> int:
         else:
             print(format_error("--version all 僅支援 list 和 search 命令"))
             return 1
+
+    # 明示的版本與票的 version 欄位不符：不執行
+    if explicit_version_rejected(explicit_version, _positional_ticket_ids(args)):
+        return 1
 
     # 如果未明確指定版本，嘗試從 Ticket ID 提取
     if not explicit_version:
@@ -918,7 +937,7 @@ def _register_lifecycle_commands(
         help="改號：只換序號，改寫關聯欄位引用（in_progress 或已有 feat 分支者拒絕）",
     )
     p_rename.add_argument("old_id", help="舊票號")
-    p_rename.add_argument("new_id", help="新票號（版本前綴、波次與層級須與舊號相同）")
+    p_rename.add_argument("new_id", help="新票號（只能換最後一段序號；標籤或版本前綴與波次、層級與父號須與舊號相同，不能在新舊格式之間改號）")
     p_rename.add_argument("--dry-run", action="store_true", help="只列出預計改動，不寫檔")
     p_rename.add_argument("--version", help=TrackMessages.ARG_VERSION)
 
@@ -1599,7 +1618,7 @@ def _register_acceptance_commands(
         "--reason",
         required=True,
         help="豁免理由（>= 10 字元；baseline-gated 需含數字，ticket-tracked/history 需含 "
-             "W{wave}-{seq} ticket ID，rule-quote 需含規則檔案路徑）",
+             "ticket ID（新舊格式皆可），rule-quote 需含規則檔案路徑）",
     )
     p_add_exempt_marker.add_argument("--version", help=TrackMessages.ARG_VERSION)
     p_add_exempt_marker.add_argument(

@@ -330,8 +330,8 @@ class TestBulkCreateWarningLayer:
             return_value=None,
         )
         mocker.patch(
-            "ticket_system.commands.bulk_create.get_next_seq",
-            return_value=1,
+            "ticket_system.commands.bulk_create.iter_root_ticket_ids",
+            return_value=iter(["0.1.2-W1-001", "0.1.2-W1-002"]),
         )
         mocker.patch(
             "ticket_system.commands.bulk_create.validate_create_checklist",

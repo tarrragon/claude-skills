@@ -4,6 +4,8 @@ import re
 from argparse import Namespace
 from unittest.mock import patch
 
+import pytest
+
 from ticket_system.commands import track
 from ticket_system.commands.track_brief import (
     BLOCK_CHAR_LIMIT,
@@ -219,3 +221,63 @@ def test_existing_ticket_prints_and_returns_0(capsys):
 
 def test_command_table_routes_brief():
     assert track._create_command_handlers()["brief"] is execute_brief
+
+
+def _last_blocks(out: str) -> str:
+    return out.split("## 各章節最後一段")[1].split("## 章節目錄")[0]
+
+
+def test_preface_is_listed_and_printed_with_last_block():
+    body = "## Solution\n\n前言內文\n\n### 中段\n\n中段內文\n\n### 末段\n\n末段內文\n"
+
+    out = render_brief(_ticket(body))
+
+    assert re.search(r"^  - 前言（1 行）$", out, re.MULTILINE)
+    assert "### Solution〈前言〉\n前言內文" in _last_blocks(out)
+    assert "末段內文" in _last_blocks(out)
+    assert "中段內文" not in out
+
+
+def test_section_without_h3_is_not_labelled_preface():
+    out = render_brief(_ticket("## Solution\n\n只有前言\n"))
+
+    assert "### Solution\n只有前言" in out
+    assert "前言（" not in out
+    assert "〈前言〉" not in out
+
+
+def test_needs_context_prints_every_block():
+    body = "## NeedsContext\n\n缺料甲\n\n### 補一\n\n缺料乙\n\n### 補二\n\n缺料丙\n"
+
+    last_blocks = _last_blocks(render_brief(_ticket(body)))
+
+    for expected in ("缺料甲", "缺料乙", "缺料丙"):
+        assert expected in last_blocks
+
+
+def test_heading_inside_multiline_comment_is_not_a_section():
+    body = "## Solution\n\n本文\n<!--\n## 假章節\n註解內容\n-->\n尾段\n"
+
+    out = render_brief(_ticket(body))
+
+    assert "假章節" not in out
+    assert "註解內容" not in out
+    assert "尾段" in out
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~~"])
+def test_truncation_inside_fence_closes_it(fence):
+    body = f"## Solution\n\n{fence}text\n{_numbered(200)}\n{fence}\n"
+
+    out = render_brief(_ticket(body))
+
+    assert f"\n{fence}\n[已截斷]" in out
+
+
+def test_truncation_outside_fence_adds_no_marker():
+    body = "## Solution\n\n```text\n短\n```\n" + _numbered(200)
+
+    out = render_brief(_ticket(body))
+
+    assert re.search(r"內容填充文字\n\[已截斷\]", out)
+    assert out.count("```") == 2

@@ -73,7 +73,7 @@ from lib.hook_io import BLOCK_REASON_FALLBACK, build_text_or_fallback, create_pr
 from lib.hook_messages import GateMessages, CoreMessages, AskUserQuestionMessages, format_message
 from lib.git_command_parse import parse_command_statements
 from lib.work_selection_order import DISPLAY_LIMIT
-from lib.ticket_id_pattern import SEARCH_WITH_SUFFIX_RE
+from lib.ticket_id_pattern import _TAG, SEARCH_WITH_SUFFIX_RE
 from lib.ticket_command_parse import (
     COMPLETE_VERBS,
     SCOPE_MIXED,
@@ -1656,8 +1656,14 @@ def _check_parent_coordination(command: str, logger) -> None:
     raise SystemExit(EXIT_BLOCK)
 
 
+# 新格式流水號不足 4 位：後面的位數由展開補上時，TICKET_ID_PATTERN 不命中。
+# 前邊界與 ticket_id_pattern 的 _TAG_CORE 相同。
+_TRUNCATED_TAG_ID = rf"(?:(?<![0-9A-Za-z_-])|(?<=#Ticket-)){_TAG}-\d{{0,3}}"
+
 # 票號 token 緊接展開符號（$、${、$(、反引號）：票號在命令字面不完整
-_EXPANDED_TICKET_ID_RE = re.compile(TICKET_ID_PATTERN.pattern + r"[.\-]?(?:\$|`)")
+_EXPANDED_TICKET_ID_RE = re.compile(
+    rf"(?:{TICKET_ID_PATTERN.pattern}[.\-]?|{_TRUNCATED_TAG_ID})(?:\$|`)"
+)
 
 EXPANDED_TICKET_ID_BLOCK_MESSAGE = (
     "[acceptance-gate] 阻擋：complete 命令的票號含 shell 展開（%s），"

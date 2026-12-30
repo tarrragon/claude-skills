@@ -172,10 +172,10 @@ def _install_common_mocks(monkeypatch, *, source_ticket_data=None, source_exists
         update_source_mock,
     )
 
-    # get_next_seq / get_next_child_seq（避免檔案系統依賴）
+    # get_next_tagged_seq / get_next_child_seq（避免檔案系統依賴）
     monkeypatch.setattr(
-        "ticket_system.lib.ticket_id_allocator.get_next_seq",
-        lambda v, w: 1,
+        "ticket_system.lib.ticket_id_allocator.get_next_tagged_seq",
+        lambda tag: 1,
     )
     monkeypatch.setattr(
         "ticket_system.lib.ticket_id_allocator.get_next_child_seq",

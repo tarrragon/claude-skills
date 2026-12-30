@@ -435,3 +435,50 @@ class TestListItemAndHiddenLines:
         assert hidden in md
         assert "multi_view_status: bad" not in md
         assert _gate_check(repo) == (False, None)
+
+
+# ============================================================
+# 值不與欄位名同行：只動欄位行
+# ============================================================
+
+_REASON = "新的理由內容夠長了確認"
+_FLAT = f"multi_view_status: skipped\nreason: {_REASON}\n"
+
+
+class TestValueNotOnFieldLine:
+    @pytest.mark.parametrize("tail", [
+        "\n### 自檢結果\n自檢內文\n", "\n---\n後文\n", "\n  縮排內文\n", "\n未縮排內文\n", "- 發現一\n- 發現二\n",
+        "\n  - 發現一\n", "  ---\n後文\n",
+    ])
+    def test_following_content_is_kept(self, patch_paths_to_repo, tail):
+        repo = patch_paths_to_repo
+        _write_custom_section(repo, "## Solution\n前文\nmulti_view_status:\n" + tail)
+        assert _call("0.0.0-W0-MVS", reason=_REASON) == 0
+        assert f"前文\n{_FLAT}{tail}" in _read_md(repo)
+        assert _gate_check(repo) == (False, None)
+
+    def test_subfields_are_kept(self, patch_paths_to_repo):
+        repo = patch_paths_to_repo
+        subfields = "  reviewers: [linux]\n  conclusion: 無問題\n"
+        _write_custom_section(repo, "## Solution\nmulti_view_status:\n" + subfields)
+        assert _call("0.0.0-W0-MVS", value="reviewed", reason=_REASON) == 0
+        assert "multi_view_status: reviewed\n" + subfields in _read_md(repo)
+        assert _gate_check(repo) == (False, None)
+
+    @pytest.mark.parametrize("old", ["  status: skipped\n  reason: 舊理由\n", "skipped\nreason: 舊理由\n"])
+    def test_old_value_on_next_line_is_replaced(self, patch_paths_to_repo, old):
+        repo = patch_paths_to_repo
+        _write_custom_section(repo, f"## Solution\nmulti_view_status:\n{old}尾行。\n")
+        assert _call("0.0.0-W0-MVS", reason=_REASON) == 0
+        assert f"## Solution\n{_FLAT}尾行。\n" in _read_md(repo)
+
+    @pytest.mark.parametrize("line", [
+        "multi_view_status: <!-- 擇一\n填寫 -->\n", "<!-- 說明\n多行 --> multi_view_status:\n",
+    ])
+    def test_comment_markers_are_kept(self, patch_paths_to_repo, line):
+        repo = patch_paths_to_repo
+        _write_custom_section(repo, f"## Solution\n{line}\n### 自檢結果\n內文\n")
+        assert _call("0.0.0-W0-MVS", reason=_REASON) == 0
+        md = _read_md(repo)
+        assert line in md and "### 自檢結果\n內文\n" in md
+        assert _gate_check(repo) == (False, None)

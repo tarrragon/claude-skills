@@ -34,6 +34,7 @@ from ticket_system.lib.ticket_ops import (
     load_and_validate_ticket,
     resolve_ticket_path,
 )
+from ticket_system.lib.ticket_validator import extract_version_from_ticket_id
 
 # (frontmatter 欄位, args 設定屬性, args 清除屬性, 清除後的值)
 _LINEAGE_FIELDS = (
@@ -46,8 +47,8 @@ _TICKET_REF_FIELDS = ("source_ticket", "discovered_during")
 
 def _check_ticket_ref(field: str, value: str) -> Optional[str]:
     """值須為 Ticket ID 且指向存在的票；不合法回傳錯誤訊息。"""
-    match = TICKET_ID_RE.match(value)
-    if not match or not load_ticket(match.group(1), value):
+    version = extract_version_from_ticket_id(value) if TICKET_ID_RE.match(value) else None
+    if not version or not load_ticket(version, value):
         return f"[Error] {field} 指向的 Ticket 不存在：{value}"
     return None
 

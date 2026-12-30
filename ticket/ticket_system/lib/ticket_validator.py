@@ -13,49 +13,19 @@ from .cycle_detector import CycleDetector
 from .section_locator import extract_h2_section, mask_fenced_lines
 
 
-def _load_shared_extract_version():
-    """取得 `.claude/lib/hook_ticket.extract_version_from_ticket_id`（全專案唯一定義）。"""
+def _load_hook_ticket():
+    """取得 `.claude/lib/hook_ticket`（版本與波次取值函式的全專案唯一定義）。"""
     hook_ticket = load_claude_lib("hook_ticket")
     if hook_ticket is None:
-        raise ImportError("找不到 .claude/lib/hook_ticket.py：無法取得版本取值函式")
-    return hook_ticket.extract_version_from_ticket_id
+        raise ImportError("找不到 .claude/lib/hook_ticket.py：無法取得版本與波次取值函式")
+    return hook_ticket
 
 
-# 相容入口：舊呼叫端仍由本模組匯入，定義已收斂至 hook_ticket（讀票檔 version 欄位）
-extract_version_from_ticket_id = _load_shared_extract_version()
-
-
-def _load_wave_infix_re():
-    """取得 `.claude/lib/ticket_id_pattern.WAVE_INFIX_RE`（ticket ID 解析 SSOT）。"""
-    pattern_module = load_claude_lib("ticket_id_pattern")
-    if pattern_module is None:
-        raise ImportError("找不到 .claude/lib/ticket_id_pattern.py：無法取得 wave 解析常數")
-    return pattern_module.WAVE_INFIX_RE
-
-
-_WAVE_INFIX_RE = _load_wave_infix_re()
-
-
-def extract_wave_from_ticket_id(ticket_id: str) -> Optional[int]:
-    """
-    從 Ticket ID 提取 Wave 號（整數）。
-
-    格式：<ticket-id> → 9（以 regex 匹配 -W{num}- 模式）
-
-    Args:
-        ticket_id: Ticket ID，格式如 "<ticket-id>"
-
-    Returns:
-        Optional[int]: Wave 號整數；格式不符時返回 None
-
-    Examples:
-        >>> extract_wave_from_ticket_id("<ticket-id>")
-        9
-        >>> extract_wave_from_ticket_id("invalid")
-        None
-    """
-    match = _WAVE_INFIX_RE.search(ticket_id or "")
-    return int(match.group(1)) if match else None
+# 相容入口：舊呼叫端仍由本模組匯入，定義已收斂至 hook_ticket（讀票檔 version、wave 欄位）
+_hook_ticket = _load_hook_ticket()
+extract_version_from_ticket_id = _hook_ticket.extract_version_from_ticket_id
+extract_wave_from_ticket_id = _hook_ticket.extract_wave_from_ticket_id
+wave_from_frontmatter = _hook_ticket.wave_from_frontmatter
 
 
 def validate_ticket_id(ticket_id: str) -> bool:

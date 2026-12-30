@@ -24,7 +24,7 @@ import yaml
 
 from ticket_system.lib.claude_lib_loader import load_claude_lib
 from ticket_system.lib.ticket_loader import resolve_version
-from ticket_system.lib.ticket_ops import load_and_validate_ticket
+from ticket_system.lib.ticket_ops import explicit_version_rejected, load_and_validate_ticket
 from ticket_system.lib.ticket_validator import extract_version_from_ticket_id
 
 # 渲染器偵測優先序（首個 shutil.which 命中者為 auto 結果）
@@ -81,8 +81,8 @@ def register(subparsers: argparse._SubParsersAction) -> None:
         description=(
             "顯示 Ticket 完整內容，TTY 下自動以 Markdown 渲染。\n\n"
             "範例：\n"
-            "  ticket show <version>-W<wave>-<seq>   # 完整 ID\n"
-            "  ticket show W<wave>-<seq>             # 短 ID（自動補當前版本）\n"
+            "  ticket show <票號>                    # 完整票號\n"
+            "  ticket show W<wave>-<seq>             # 舊格式的短 ID（自動補當前版本）\n"
             "  ticket show W<wave>-<seq> -r          # 純文字輸出\n"
             "  ticket show W<wave>-<seq> -R bat      # 指定渲染器\n"
             "  ticket show W<wave>-<seq> | cat       # pipe 自動降 raw\n\n"
@@ -92,7 +92,7 @@ def register(subparsers: argparse._SubParsersAction) -> None:
     )
     parser.add_argument(
         "ticket_id",
-        help="Ticket ID（完整如 <version>-W<wave>-<seq>，或短 ID 如 W<wave>-<seq>）",
+        help="Ticket ID（完整票號，或舊格式的短 ID 如 W<wave>-<seq>）",
     )
     parser.add_argument(
         "--version",
@@ -248,6 +248,10 @@ def execute_show(args: argparse.Namespace) -> int:
 
     # 短 ID 自動補版本
     full_id = expand_short_id(args.ticket_id, version)
+
+    # 明示的版本與票的 version 欄位不符：不執行
+    if explicit_version_rejected(getattr(args, "version", None), [full_id]):
+        return 1
 
     # 載入 ticket（load_and_validate_ticket 自行處理錯誤輸出）
     ticket, error = load_and_validate_ticket(version, full_id)

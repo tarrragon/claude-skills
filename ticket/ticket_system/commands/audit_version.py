@@ -149,13 +149,19 @@ def _format_version_audit_report(
                 ticket_id=dup.ticket_id,
             ))
 
+            keepable = _has_recommended_copy(dup)
             for location in dup.locations:
-                status = "[Y] 正確" if location.directory_version == dup.recommended_version else "[N] 錯誤"
+                if not keepable:
+                    status = "[?] 無法判定"
+                elif location.directory_version == dup.recommended_version:
+                    status = "[Y] 正確"
+                else:
+                    status = "[N] 錯誤"
                 lines.append(f"  {status}: {location.file_path}")
 
             lines.append(AuditVersionMessages.DUPLICATE_SUGGESTION.format(
                 recommended_version=dup.recommended_version,
-            ))
+            ) if keepable else f"  {_DUPLICATE_UNDECIDABLE}")
             lines.append("")
 
     # 孤兒引用部分
@@ -246,9 +252,29 @@ def _fix_mismatches(mismatches: List[VersionMismatch]) -> int:
     return 0 if fail_count == 0 else 1
 
 
+_DUPLICATE_UNDECIDABLE = (
+    "無法由票號判定保留哪一份（新格式票號沒有版本，或票已搬離出生版本），不自動刪除；"
+    "處置見 .claude/README.md〈多個 clone 同時建票〉"
+)
+
+
+def _has_recommended_copy(dup: DuplicateTicket) -> bool:
+    """建議版本的目錄內確實有一份主票；沒有時刪除其他份等於全部刪光。
+
+    比對檔名：`<票號>-design.md` 之類的附屬檔與主票同組，不算一份。
+    """
+    return any(
+        loc.directory_version == dup.recommended_version
+        and Path(loc.file_path).stem == dup.ticket_id
+        for loc in dup.locations
+    )
+
+
 def _fix_duplicates(duplicates: List[DuplicateTicket]) -> int:
     """
     修復重複 Ticket
+
+    建議版本的目錄內沒有主票時不刪除，計為失敗。
 
     Args:
         duplicates: 重複 Ticket 清單
@@ -260,6 +286,10 @@ def _fix_duplicates(duplicates: List[DuplicateTicket]) -> int:
     fail_count = 0
 
     for dup in duplicates:
+        if not _has_recommended_copy(dup):
+            print(f"[ERROR] {dup.ticket_id} {_DUPLICATE_UNDECIDABLE}")
+            fail_count += 1
+            continue
         # 找到不在建議版本的重複檔案並刪除
         for location in dup.locations:
             if location.directory_version != dup.recommended_version:

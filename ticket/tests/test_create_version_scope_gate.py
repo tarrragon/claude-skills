@@ -333,8 +333,8 @@ def _install_common_mocks(monkeypatch, frozen: bool = False):
         lambda sid, tid: True,
     )
     monkeypatch.setattr(
-        "ticket_system.lib.ticket_id_allocator.get_next_seq",
-        lambda v, w: 1,
+        "ticket_system.lib.ticket_id_allocator.get_next_tagged_seq",
+        lambda tag: 1,
     )
     monkeypatch.setattr(
         "ticket_system.lib.ticket_id_allocator.get_next_child_seq",
@@ -497,8 +497,8 @@ class TestExecuteWithTmpTodolistFixture:
             lambda sid, tid: True,
         )
         monkeypatch.setattr(
-            "ticket_system.lib.ticket_id_allocator.get_next_seq",
-            lambda v, w: 1,
+            "ticket_system.lib.ticket_id_allocator.get_next_tagged_seq",
+            lambda tag: 1,
         )
         monkeypatch.setattr(
             "ticket_system.lib.ticket_id_allocator.get_next_child_seq",
@@ -595,8 +595,8 @@ class TestExecuteCreatesTicketInPlannedVersion:
             lambda sid, tid: True,
         )
         monkeypatch.setattr(
-            "ticket_system.lib.ticket_id_allocator.get_next_seq",
-            lambda v, w: 1,
+            "ticket_system.lib.ticket_id_allocator.get_next_tagged_seq",
+            lambda tag: 1,
         )
         monkeypatch.setattr(
             "ticket_system.lib.ticket_id_allocator.get_next_child_seq",

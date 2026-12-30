@@ -31,7 +31,7 @@
 | `summary` | 快速摘要 | 〈READ 操作〉 |
 | `query` | 查詢單一 Ticket | 〈READ 操作〉 |
 | `resolve` | 以舊票號（migrate 改號前）查出現行票號，依各票 `previous_ids`；找不到時 exit 1 | --help |
-| `rename` | 改號：只能換序號（版本前綴、波次、層級不變），連帶改子孫並改寫關聯欄位，舊號寫入 `previous_ids`；in_progress、已有 `feat/<票號>` 分支、同號有多個票檔、將被改寫的票檔有未提交內容者拒絕；`--dry-run` 只列預計改動 | --help |
+| `rename` | 改號：只能換序號（舊格式的版本前綴與波次、新格式的標籤，以及層級都不變；不能在新舊格式之間改號），連帶改子孫並改寫關聯欄位，舊號寫入 `previous_ids`；in_progress、已有 `feat/<票號>` 分支、同號有多個票檔、將被改寫的票檔有未提交內容者拒絕；`--dry-run` 只列預計改動 | --help |
 | `tree` | 顯示任務鏈樹狀結構 | 〈READ 操作〉 |
 | `list` | 列出 Tickets（支援狀態篩選） | 〈track list 子命令〉 |
 | `search` | 搜尋 Tickets（依 UC/Spec/Prop 引用或檔案路徑） | --help |
@@ -75,7 +75,7 @@
 | `set-exit-status` | 設定 Exit Status 章節（CLI 生成 fenced YAML） | 〈track set-exit-status 子命令〉 |
 | `set-completion-info` | 設定 Completion Info 章節（CLI 生成格式） | --help |
 | `audit` | 執行驗收檢查 | 〈track audit 子命令〉 |
-| `audit-version` | 掃描並驗證 Ticket 版本歸屬一致性；另列出前驅皆已結案仍為 `blocked` 的票（有命中時結束碼 1，`--fix` 不處理） | --help |
+| `audit-version` | 掃描並驗證 Ticket 版本歸屬一致性；另列出前驅皆已結案仍為 `blocked` 的票（有命中時結束碼 1，`--fix` 不處理）；`--fix` 遇到同號多檔而無法由票號判定保留哪一份時不刪檔，結束碼 1 | --help |
 | `board` | 顯示樹狀看板視圖 | 〈track board 子命令〉 |
 | `snapshot` | 產出專案全局狀態快照 | --help |
 | `agent-status` | 印出 TaskOutput 安全查詢指引 | --help |

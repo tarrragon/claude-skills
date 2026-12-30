@@ -20,6 +20,11 @@ from ticket_system.lib.paths import (
 from ticket_system.lib.ticket_builder import get_next_child_seq, get_next_seq
 
 
+def _tid(seq: int) -> str:
+    """固定標籤 T9T 的根票號；由片段組裝，避免原始碼出現完整的新格式票號。"""
+    return "-".join(["T9T", f"{seq:04d}"])
+
+
 def _tickets_dir(root: Path, version: str) -> Path:
     major, minor, _ = version.split(".")
     return (
@@ -234,14 +239,14 @@ class TestCollisionRetryExitCode:
 
     def test_retry_success_returns_zero(self, tmp_path, monkeypatch):
         _init_commit_ready_repo(tmp_path, monkeypatch)
-        self._race(monkeypatch, {"3.9.0-W1-001"})
+        self._race(monkeypatch, {_tid(1)})
         rc = create_cmd.execute(_root_create_args())
         assert rc == 0
-        assert (_tickets_dir(tmp_path, "3.9.0") / "3.9.0-W1-002.md").exists()
+        assert (_tickets_dir(tmp_path, "3.9.0") / f"{_tid(2)}.md").exists()
 
     def test_retry_still_colliding_returns_one(self, tmp_path, monkeypatch):
         _init_commit_ready_repo(tmp_path, monkeypatch)
-        self._race(monkeypatch, {"3.9.0-W1-001", "3.9.0-W1-002"})
+        self._race(monkeypatch, {_tid(1), _tid(2)})
         rc = create_cmd.execute(_root_create_args())
         assert rc == 1
 
