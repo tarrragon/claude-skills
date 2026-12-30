@@ -41,17 +41,33 @@ ENDED_MARKS = (LANE_ENDED, "（結束）")
 BARE_ENDED_WITH_NOTE = re.compile(r"^無（")
 
 QUEUE_SEPARATOR = re.compile(r"\s*(→|∥)\s*")
-STEP_SERIAL = re.compile(r"^(\d{3}(?:\.\d+)*)(.*)$")
+# 一步的開頭短票號，其後為註記。舊格式協調票下為三位以上序號，新格式協調票下為四位以上流水號（同標籤）；
+# 其後不得接 ASCII 英數、底線、連字號或小數：日期、SHA 片段不是票號。中文與全形標點可緊接。
+_SERIAL_END = r"(?![0-9A-Za-z_-]|\.\d)"
+STEP_SERIAL = re.compile(r"^(\d{3,}(?:\.\d+)*)" + _SERIAL_END + "(.*)$")
+STEP_TAG_SERIAL = re.compile(r"^(\d{4,}(?:\.\d+)*)" + _SERIAL_END + "(.*)$")
 STEP_FULL_ID = re.compile("^" + _TICKET_ID_SSOT.SEARCH_WITH_SUFFIX_RE.pattern + "(.*)$")
 STEP_WAVE_ID = _TICKET_ID_SSOT.SHORT_ID_TAIL_CAPTURE_RE
 PREFIX_VERSION = _TICKET_ID_SSOT.PREFIX_WAVE_TAIL_RE
 COORDINATOR_ID = _TICKET_ID_SSOT.COORDINATOR_ID_ANCHORED_RE
+TICKET_TAG = _TICKET_ID_SSOT.TICKET_TAG_RE
+ANY_TICKET_ID = _TICKET_ID_SSOT.SEARCH_WITH_SUFFIX_RE
 
 
 def ticket_prefix_of(coordinator_id: str) -> Optional[str]:
-    """協調票號推導的短票號前綴（<版本>-W<波次>-<序號> → <版本>-W<波次>-）；不是票號時回 None。"""
+    """協調票號推導的短票號前綴：舊格式為 <版本>-W<波次>-，新格式為 <標籤>-；不是票號時回 None。"""
     m = COORDINATOR_ID.match(coordinator_id)
-    return None if m is None else "%s-%s-" % (m.group(1), m.group(2))
+    if m is not None:
+        return "%s-%s-" % (m.group(1), m.group(2))
+    tag = coordinator_id.partition("-")[0]
+    if TICKET_TAG.match(tag) and ANY_TICKET_ID.fullmatch(coordinator_id):
+        return tag + "-"
+    return None
+
+
+def is_tag_prefix(prefix: str) -> bool:
+    """短票號前綴是否為新格式的 <標籤>-。"""
+    return prefix.endswith("-") and TICKET_TAG.match(prefix[:-1]) is not None
 
 
 def ended_form(queue: str) -> Optional[str]:
@@ -73,7 +89,7 @@ def _step_ticket(part: str, prefix: str):
         if ver is None:
             return None
         return wave.group(1), "%s-%s" % (ver.group(1), wave.group(1)), wave.group(2)
-    short = STEP_SERIAL.match(part)
+    short = (STEP_TAG_SERIAL if is_tag_prefix(prefix) else STEP_SERIAL).match(part)
     if short:
         return short.group(1), prefix + short.group(1), short.group(2)
     return None

@@ -5,6 +5,9 @@
 
 可 import（resolve_coordination_ticket），亦可 CLI：
     python3 coordination_ticket.py --json [--project-dir DIR] [--override 票號]
+    python3 coordination_ticket.py --locate 票號 [票號 ...] [--project-dir DIR]
+
+--locate 輸出 {"paths": {票號: 相對專案根的票檔路徑或 null}}，供 line-board 找新格式票檔。
 
 回傳 kind：ok／none／multiple／error，不靜默。覆寫來源依序為呼叫端傳入的票號、
 `.claude/project-integration/multi-session.json` 的 `coordinationTicket`；
@@ -41,8 +44,12 @@ WORK_LOGS_DIR = "docs/work-logs"
 CLOSED_STATUSES = frozenset({"completed", "closed"})
 # 自動解析掃描版本的順序；前一個狀態找不到協調票才看下一個。
 VERSION_STATUS_ORDER = ("active", "planned")
-# 與 line-board hooks/shared.ts 的 TICKET_ID 同一規則。
-TICKET_ID = _load_ticket_id_pattern().PREFIX_WAVE_SPLIT_RE
+_TICKET_ID_SSOT = _load_ticket_id_pattern()
+# 舊格式票號（版本可由票號推得）；與 line-board hooks/shared.ts 的 TICKET_ID 同一規則。
+TICKET_ID = _TICKET_ID_SSOT.PREFIX_WAVE_SPLIT_RE
+ANY_TICKET_ID = _TICKET_ID_SSOT.SEARCH_WITH_SUFFIX_RE
+# 票檔所在目錄（三層版本目錄、單層版本目錄、未排定版本），相對 docs/work-logs
+TICKET_DIR_GLOBS = ("v*/v*/v*/tickets", "v*/tickets", "backlog/tickets")
 VERSION_LINE = re.compile(r'^  - version:\s*["\']?([^"\'\s#]+)')
 STATUS_LINE = re.compile(r'^    status:\s*["\']?([^"\'\s#]+)')
 WORKLOG_LINE = re.compile(r'^    worklog:\s*["\']?([^"\'#]+?)["\']?\s*$')
@@ -103,7 +110,8 @@ def _warn(message: str) -> None:
 
 
 def ticket_file_candidates(ticket_id: str) -> list:
-    """票號對應票檔路徑候選（相對專案根）：hierarchical 優先，再 flat；非票號為空。"""
+    """由舊格式票號的版本推得的票檔路徑候選（相對專案根）：hierarchical 優先，再 flat；
+    新格式票號不含版本，與非票號同樣為空，票檔由 find_ticket_file 以檔名找。"""
     match = TICKET_ID.match(ticket_id)
     if match is None:
         return []
@@ -117,9 +125,29 @@ def ticket_file_candidates(ticket_id: str) -> list:
     return [f"{WORK_LOGS_DIR}/v{major}/v{major}.{minor}/{file}", flat]
 
 
+def find_ticket_file(ticket_id: str, project_dir: Path) -> Optional[Path]:
+    """以檔名在各版本目錄找票檔，不依賴票號內的版本；多個同名檔時取路徑排序第一個，找不到為 None。"""
+    if TICKET_ID.match(ticket_id) is None and ANY_TICKET_ID.fullmatch(ticket_id) is None:
+        return None
+    root = project_dir / WORK_LOGS_DIR
+    hits = sorted(p for pattern in TICKET_DIR_GLOBS for p in root.glob(f"{pattern}/{ticket_id}.md"))
+    return hits[0] if hits else None
+
+
 def resolve_ticket_file(ticket_id: str, project_dir: Path) -> Optional[Path]:
+    """票檔路徑：由票號版本推得的候選存在時用之，否則以檔名找；都沒有時回第一個候選（新格式票號為 None）。"""
     candidates = [project_dir / c for c in ticket_file_candidates(ticket_id)]
-    return next((c for c in candidates if c.exists()), candidates[0] if candidates else None)
+    hit = next((c for c in candidates if c.exists()), None) or find_ticket_file(ticket_id, project_dir)
+    return hit or (candidates[0] if candidates else None)
+
+
+def locate_ticket_files(ticket_ids: list, project_dir: Path) -> dict:
+    """{票號: 相對專案根的票檔路徑}；票檔不存在時為 None。"""
+    paths = {}
+    for ticket_id in ticket_ids:
+        path = resolve_ticket_file(ticket_id, project_dir)
+        paths[ticket_id] = path.relative_to(project_dir).as_posix() if path is not None and path.exists() else None
+    return paths
 
 
 def version_worklogs(todolist_text: str, status: str) -> list:
@@ -243,7 +271,11 @@ def main(argv: Optional[list] = None) -> int:
     parser.add_argument("--json", action="store_true", help="輸出 JSON")
     parser.add_argument("--project-dir", default=os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
     parser.add_argument("--override", default=None, help="覆寫票號")
+    parser.add_argument("--locate", nargs="+", metavar="票號", help="輸出各票號的票檔路徑（JSON），不解析協調票")
     args = parser.parse_args(argv)
+    if args.locate:
+        print(json.dumps({"paths": locate_ticket_files(args.locate, Path(args.project_dir))}, ensure_ascii=False))
+        return 0
     result = resolve_coordination_ticket(Path(args.project_dir), args.override)
     if args.json:
         print(json.dumps(result, ensure_ascii=False))
