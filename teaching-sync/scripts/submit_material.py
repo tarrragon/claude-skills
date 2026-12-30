@@ -75,6 +75,14 @@ STATIC_SCAN_RULES = (
     ("本機路徑", re.compile(r"(?<![A-Za-z0-9_~])~/[^\s]*")),
     ("本機路徑", re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:\\[^\s\\]+")),
     ("ticket ID", re.compile(r"(?<![A-Za-z0-9.])\d+\.\d+\.\d+-W\d+-\d+(?![A-Za-z0-9])")),
+    # 新格式 <標籤>-<流水號>：標籤與框架的票號樣式逐字相同（框架測試斷言）
+    (
+        "ticket ID",
+        re.compile(
+            r"(?:(?<![0-9A-Za-z])|(?<=%2[Ff3])|(?<=\\[nrt]))(?![A-Z]?W[0-9])[A-HJKMNP-TV-Z](?:[0-9][0-9A-HJKMNP-TV-Z]|[A-HJKMNP-TV-Z][0-9])"
+            r"-\d{4,}(?![0-9A-Za-z])"
+        ),
+    ),
     # 最後一段以字母開頭，套件版本（node@20.1.0）才不會被當成 email；IPv4 主機由下一條接手
     ("email", re.compile(r"[A-Za-z0-9_.+-]+@(?:[A-Za-z0-9-]+\.)+[A-Za-z][A-Za-z0-9-]*")),
     (

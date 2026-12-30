@@ -76,6 +76,36 @@ DENY_COMMANDS = [
     "url=\"$(gh issue create -R tarrragon/blog -t t)\"",
     # 多個命中取最嚴
     "gh issue comment 1 -R tarrragon/blog -b x; gh issue create -R tarrragon/blog",
+    "gh issue create -R \"$R\"; gh issue create -R tarrragon/blog",
+    # 同命令的字面賦值先代入
+    "R=tarrragon/blog; gh issue create -R \"$R\" -t t",
+    "R=tarrragon/blog; url=\"$(gh issue create -R \"$R\" -t t)\"",
+]
+
+# 看得到寫入而看不出 repo
+UNDECIDED_COMMANDS = [
+    "gh issue create -R \"$R\" -t t",
+    "gh issue create --repo=\"$(cat f)\" -t t",
+    "R=$(cat f); gh issue close 5 -R \"$R\"",
+    "gh issue comment 5 -R \"$R\" -b x; gh issue comment 5 -R tarrragon/blog -b x",
+    "GH_REPO=$R gh issue create -t t",
+    "gh label create x -R \"$R\"",
+    "gh issue comment \"$URL\" -b x",
+    "gh issue transfer 5 \"$D\" -R acme/widget",
+    "gh api \"repos/$R/issues\" -f title=x",
+    "gh api \"$EP\" -X POST",
+    "bash -c 'gh issue create -R \"$R\"'",
+    # 賦值不一定執行，或內層 shell 看不到
+    "false && R=acme/widget; gh issue create -R \"$R\" -t t",
+    "false && R=acme/widget; url=\"$(gh issue create -R \"$R\" -t t)\"",
+    "R=acme/widget; bash -c 'gh issue create -R \"$R\"'",
+    "R=acme/widget; bash -c \"gh issue create -R $R\"",
+    "cd \"$DIR\"; bash -c 'gh issue create -t t'",
+    "url=\"$(gh issue create -R \"$R\" -t t)\"",
+    "for r in tarrragon/blog acme/widget; do gh issue close 1 -R $r; done",
+    "cd \"$DIR\" && gh issue create -t t",
+    "cd \"$DIR\"; gh api repos/{owner}/{repo}/issues -f title=x",
+    "cd /nonexistent && gh issue create -t t",
 ]
 
 ASK_COMMANDS = [
@@ -91,6 +121,14 @@ ASK_COMMANDS = [
     "gh api repos/tarrragon/blog/issues/comments/9 --method=DELETE",
     "gh api graphql -f query='mutation { createIssue(input: {}) { issue { id } } }'",
     "gh issue create -R tarrragon/blog --title 'unclosed",
+    "R=tarrragon/blog; gh issue comment 5 -R \"$R\" -b x",
+    "gh api graphql -F query=@q.graphql",
+    "gh api graphql --input q.json",
+    "gh api graphql -f query=\"$(cat q.graphql)\"",
+    "gh api graphql -f query=$(cat q.graphql)",
+    "gh api graphql -f query=\"`cat q.graphql`\"",
+    "gh api graphql -f query=\"$Q\"",
+    "gh api graphql --raw-field query=${Q}",
 ]
 
 PASS_COMMANDS = [
@@ -110,6 +148,18 @@ PASS_COMMANDS = [
     "echo '$(gh issue create -R tarrragon/blog)'",
     "echo \"\\$(gh issue create -R tarrragon/blog)\"",
     "git commit -F - <<'EOF'\ngh issue create -R tarrragon/blog\nEOF",
+    # 變數不影響 repo，或只是讀取
+    "R=acme/widget; gh issue create -R \"$R\" -t t",
+    "R=acme/widget; post() { gh issue comment \"$1\" -R $R -b x; }; post 5",
+    "R=acme/widget; url=\"$(gh issue create -R \"$R\" -t t)\"",
+    "gh issue comment \"$n\" -R acme/widget -b \"$body\"",
+    "gh api \"repos/acme/widget/issues/$n/comments\" -f body=x",
+    "gh issue create -t \"$t\" -b \"$b\"",
+    "gh issue list -R \"$R\"",
+    "gh api \"repos/$R/issues\"",
+    "cd \"$DIR\"; gh issue list",
+    "gh api graphql -f query='query { viewer { login } }' -F v=@x",
+    "gh api graphql -f query='query($o: String!) { user(login: $o) { id } }' -f o=\"$OWNER\"",
 ]
 
 
@@ -118,6 +168,14 @@ def test_create_is_denied_with_submit_pointer(repos, command):
     decision, reason = _bash(repos, command)
     assert decision == "deny"
     assert "submit_material.py" in reason
+
+
+@pytest.mark.parametrize("command", UNDECIDED_COMMANDS)
+def test_undecided_repo_is_denied_with_rewrite(repos, command):
+    decision, reason = _bash(repos, command)
+    assert decision == "deny"
+    assert "-R <owner>/<repo>" in reason
+    assert "read 或 eval" in reason
 
 
 @pytest.mark.parametrize("command", ASK_COMMANDS)
@@ -147,6 +205,30 @@ def test_gh_repo_environment_variable(repos):
     assert _bash(repos, "gh issue create -t t", env_extra=env)[0] == "deny"
 
 
+@pytest.mark.parametrize("repo,expected", [("blog", "deny"), ("other", None)])
+def test_directory_from_literal_variable(repos, repo, expected):
+    """目錄寫成同命令字面賦值而證明得出時，依該目錄的 origin 判定。"""
+    command = "D={}; cd \"$D\" && gh issue create -t t".format(repos[repo])
+    decision, reason = _bash(repos, command)
+    assert decision == expected
+    assert "看不出寫到" not in reason
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("https://github.com/acme/widget/issues/5", None),
+    ("https://github.com/tarrragon/blog/issues/5", "ask"),
+    ("5", "ask"),
+])
+def test_issue_url_in_literal_variable_decides_repo(repos, value, expected):
+    """在 blog 目錄，變數值是其他 repo 的 issue URL 時不再詢問；URL 決定 repo，與直接寫 URL 相同。"""
+    assert _bash(repos, "n={}; gh issue comment \"$n\" -b x".format(value), cwd="blog")[0] == expected
+    assert _bash(repos, "gh issue comment {} -b x".format(value), cwd="blog")[0] == expected
+
+
+def test_empty_gh_repo_falls_back_to_cwd(repos):
+    assert _bash(repos, "GH_REPO= gh issue create -t t", cwd="blog")[0] == "deny"
+
+
 def test_repo_flag_overrides_cwd_remote(repos):
     assert _bash(repos, "gh issue create -R acme/widget", cwd="blog")[0] is None
 
@@ -172,6 +254,37 @@ def test_mcp_writes(repos, tool, extra, expected):
 
 def test_mcp_read_tool_passes(repos):
     assert _run(repos, "mcp__github__issue_read", BLOG) == (None, "")
+
+
+@pytest.mark.parametrize("tool,tool_input,cwd,blocked", [
+    ("Bash", {"command": "gh issue create -R tarrragon/blog -t t"}, "other", True),
+    ("Bash", {"command": "gh issue comment 5 -R \"$R\" -b x"}, "other", True),
+    ("Bash", {"command": "cd \"$D\"; gh issue create -t t"}, "other", True),
+    ("Bash", {"command": "gh issue create -t t"}, "blog", True),
+    ("mcp__github__issue_write", {**BLOG, "method": "create"}, "other", True),
+    ("Bash", {"command": "gh issue create -t t"}, "other", False),
+    ("Bash", {"command": "gh issue create -R acme/widget -t t"}, "other", False),
+    ("Bash", {"command": "gh issue list -R tarrragon/blog"}, "other", False),
+    ("Bash", {"command": "ls"}, "other", False),
+    ("mcp__github__issue_write", {**OTHER, "method": "create"}, "other", False),
+])
+def test_old_framework_lib_still_blocks_blog_writes(repos, tmp_path, tool, tool_input, cwd, blocked):
+    """skill 比框架新：lib 沒有要匯入的名稱時仍擋下，且不以 0 結束。"""
+    hook = tmp_path / HOOK_REL
+    hook.parent.mkdir(parents=True)
+    hook.write_text(HOOK.read_text(encoding="utf-8"), encoding="utf-8")
+    (tmp_path / ".claude" / "lib").mkdir()
+    (tmp_path / ".claude" / "lib" / "__init__.py").write_text("")
+    env = {k: v for k, v in os.environ.items() if k != "GH_REPO"}
+    env["CLAUDE_PROJECT_DIR"] = str(repos["logs"])
+    payload = {"hook_event_name": "PreToolUse", "tool_name": tool,
+               "tool_input": tool_input, "cwd": str(repos[cwd])}
+    result = subprocess.run(["uv", "run", "--quiet", str(hook)], input=json.dumps(payload),
+                            capture_output=True, text=True, timeout=60, env=env)
+    assert result.returncode == (2 if blocked else 1)
+    assert "/sync-pull" in result.stderr
+    assert "Traceback" not in result.stderr
+    assert ("先擋下" in result.stderr) == blocked
 
 
 def test_registered_in_dispatcher_and_mcp_matcher():
@@ -224,7 +337,7 @@ def _log_text(project_dir: Path) -> str:
     return "".join(p.read_text() for p in sorted(logs.glob("*.log")))
 
 
-@pytest.mark.parametrize("command", DENY_COMMANDS + ASK_COMMANDS)
+@pytest.mark.parametrize("command", DENY_COMMANDS + UNDECIDED_COMMANDS + ASK_COMMANDS)
 def test_blog_project_is_exempt_bash(repos, command):
     """同一輸入在兩種專案各跑一次，結果必須不同。"""
     other = _bash(repos, command)[0]

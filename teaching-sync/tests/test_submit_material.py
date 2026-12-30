@@ -174,6 +174,15 @@ def test_issue_has_labels_and_no_project_name(env):
         ("登入 deploy@buildbox 後", "user@host"),
         ("遠端是 git@github.com:other/repo.git", "SSH URL"),
         ("遠端是 ssh://deploy@buildbox/srv/repo", "SSH URL"),
+        # 新格式票號；片段組裝，原始碼不含完整實例
+        ("見K7" + "M-0042.1的紀錄", "ticket ID"),
+        ("分支 feat/K7" + "M-0042", "ticket ID"),
+        # 前面是 URL 編碼或字面跳脫字元
+        ("網址 a%2FK7" + "M-0042", "ticket ID"),
+        ("網址 a%2fK7" + "M-0042", "ticket ID"),
+        ("網址 a%23K7" + "M-0042", "ticket ID"),
+        (r"字串 a\nK7" + "M-0042", "ticket ID"),
+        (r"字串 a\tK7" + "M-0042", "ticket ID"),
     ],
 )
 def test_scan_rejects_each_category(env, inserted, category):
@@ -203,6 +212,7 @@ def test_blog_repo_reference_is_allowed(env):
         "以 npm i foo@latest 安裝",
         "文件在 https://example.com/home/page",
         "macOS/Linux 皆同",
+        "依 RFC-2119 與 CVE-2024-1234 的寫法",
     ],
 )
 def test_scan_allows_non_leaking_references(env, inserted):

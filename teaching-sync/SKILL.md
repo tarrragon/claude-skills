@@ -3,7 +3,7 @@ name: teaching-sync
 description: "實作端 → blog 的經驗送件：撞牆、設計時的教學缺口、blog 端要求的實作驗證，一律去專案細節寫成材料，送到公開 blog issue，並回覆 blog 端的更正留言；不直接修改 blog repo。觸發詞：teaching-sync、教學同步、撞牆記錄、challenge、教學缺口、blog sync、blog 送件、經驗回饋 blog、blog 更正。Use when: 實作撞牆、教學覆蓋不足、經驗值得寫成 blog 材料、blog 端要求實作驗證、blog 端回報材料有誤。"
 license: MIT
 metadata:
-  version: 3.2.2
+  version: 3.3.0
   category: knowledge-management
 ---
 
@@ -151,10 +151,13 @@ blog 端撰寫時需要實作量測結果（例如「某查詢在 1 萬筆時是
 |------|------|
 | `gh issue create`／`new`、`gh api` 對 issues 集合的寫入、MCP `issue_write`（create） | deny，改用 `submit` |
 | 留言、編輯、關閉等其他 issue 寫入、label 寫入、其他 `gh api` 寫入、MCP 其他 issue 寫入工具 | ask |
-| `gh api graphql` 含 mutation（不分 repo）、無法解析且含 `gh` 與 `tarrragon/blog` 的命令 | ask |
+| 開 issue、留言、編輯、關閉等寫入，但看不出 repo：`-R`、`GH_REPO`、issue URL 或 `gh api` 路徑的 repo 在變數或命令替換裡，或省略 `-R` 而目錄判不出來 | deny，訊息附改寫方式。同一命令內的字面賦值（`R=owner/repo; gh … -R "$R"`）會先代入再判 |
+| `gh api graphql` 含 mutation，或看不到查詢內容：放在檔案（`-F query=@檔案`、`--input`），或整個由命令替換、變數帶入（`-f query="$(cat …)"`、`-f query="$Q"`）（不分 repo）、無法解析且含 `gh` 與 `tarrragon/blog` 的命令 | ask |
 | 讀取、其他 repo 的寫入 | 不攔截 |
 
 blog 專案自身不管：session 自己的專案（`CLAUDE_PROJECT_DIR` 的 origin remote）為 `tarrragon/blog` 時，上表的 deny 與 ask 都改為不輸出決定。判定對象是專案而非命令的 cwd，其他專案的 session 進到 blog 目錄操作仍照上表判定。`CLAUDE_PROJECT_DIR` 未設、該目錄不是 git repo、沒有 origin、git 失敗或逾時，以及 origin 是別人的 fork，都不算 blog 專案。
+
+只更新本 skill 而框架仍是舊版時，守衛缺少框架 lib 的新函式而載入失敗。此時只看字面判定：含 gh 寫入字樣，且提到 `tarrragon/blog`、repo 在變數裡、省略 `-R` 而命令內有 `cd`，或目前目錄的 origin 是 blog，就擋下並提示以 `/sync-pull` 更新框架；其餘呼叫照常執行，stderr 說明守衛沒有載入。
 
 ask 的行為：auto 模式 headless 下實測（Claude Code 2.1.358，一次）命令不執行，工具結果為理由文字；互動模式是否顯示提示未實測。
 
@@ -163,9 +166,9 @@ ask 的行為：auto 模式 headless 下實測（Claude Code 2.1.358，一次）
 - `curl` 直接呼叫 GitHub API、自寫腳本內呼叫 `gh` 或 API、瀏覽器操作、沒有安裝本框架的 session
 - 以其他工具前綴掛載的 GitHub MCP（matcher 只列 `mcp__github__`，外掛安裝時前綴不同）
 - 先 `export GH_REPO=…` 再於另一個陳述執行 gh
-- repo 以 shell 變數帶入（`-R "$R"`）、`cd "$DIR"` 之後省略 `-R`
-- `gh api graphql` 的查詢內容放在檔案（`-F query=@檔案`、`--input`）
-- `gh alias` 別名
+- 子命令或整組引數以變數帶入（`gh issue "$ACTION"`、`gh issue create "${ARGS[@]}"`）
+- `gh alias` 別名：命令文字只有別名，看不出它會寫入
+- 雙引號內命令替換裡省略 `-R` 的 gh：目錄以工具呼叫當時的 cwd 計，不追蹤前面的 `cd`
 
 ## 相關文件
 
