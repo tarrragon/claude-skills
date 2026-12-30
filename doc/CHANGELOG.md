@@ -2,6 +2,12 @@
 
 新到舊。版號權威為 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `version`、`doc_system/__init__.py` 的 `__version__`，四處須相等。規則見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
 
+**Version**: 1.28.5（2026-12-30）— 本版變更：
+
+- **票號樣式接受新格式**：票號樣式同時接受舊格式與新格式。新格式的形狀是字母開頭、含數字的三碼標籤，接連字號與四碼以上數字（可帶子票後綴）。型別表的相容版本升為 4.0.0，`tracking_schema.json` 的 `id_pattern` 一併更新。以版本或波次分組取值的樣式不變。
+- **版本一律讀票的 version 欄位**：判定 patch 從哪裡發版時，commit 改以票的 version 欄位歸屬，不看票號前綴；改掛進 patch 的舊票不再被算成其他版本的改動。方法論、交接檢查步驟與命令說明同步改寫。
+- **撤除 tracking_schema 過期守衛**：`tracking_schema.json` 是否過期改由 doc skill 的 `test_schema_export.py` 在合併時檢查（型別表、票號樣式、匯出程式任一改動而沒重產都會轉紅）；`ticket track commit` 的同一項檢查一併移除，提交過期的 JSON 不再當場擋下。舊註冊不受影響：守衛檔保留為空殼，可自行刪除註冊。舊版 `ticket track commit` 提交 `tracking_schema.py` 時會多印一行檢查無法執行而放行，不影響提交。
+
 **Version**: 1.28.4（2026-12-28）— 本版變更：
 
 - **使用者沒有判斷依據的題目不拿去問**：`requirement-protocol` 的「visible 三問」加例外，領域專業問題能低成本改回時自行決定並說明；涉及不可逆、費用、安全、法律或個人資料時先給結論再請使用者同意。新功能需求最多先問一題使用經驗。`power-asymmetry-rules` 把「不懂該領域，你決定」視為有效委託。提案範本的〈討論記錄〉加決策來源欄（tarrragon/claude#218）。

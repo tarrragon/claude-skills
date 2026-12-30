@@ -193,7 +193,7 @@ GRAPH_EDGE_MAINTAINERS = frozenset({"手動", "CLI 自動", "手動/CLI"})
 # GRAPH_EDGE_TYPES 等型別表內容變更時手動升版，升為變更當下的框架版本。
 # 鍵名不改的理由：改名會影響所有舊 consumer；舊 consumer 照舊寫入的框架
 # 版本與本常數落在同一條遞增序列，消費端閘門無需修改即可比較。
-TYPE_TABLE_COMPAT_VERSION = "3.5.0"
+TYPE_TABLE_COMPAT_VERSION = "4.0.0"
 
 # 節點型別表：A 層 7 節點（含 FlowStep、EVT）。FR 與 Test 不列為獨立節點型別
 # （無獨立檔案/ID 空間，語意由 SPEC / traceability 節點欄位承載）。
