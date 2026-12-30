@@ -90,6 +90,35 @@ def test_finish_overflow_keeps_ids_and_moves_files(tmp_path):
     assert not (dst / "0.1.1-W1-001.md").exists()  # 沒有發新號
 
 
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_migrate_command_does_not_pass_version_option(dry_run):
+    """`--version` 指票目前所在版本；帶目標版本會被 ticket CLI 拒絕。"""
+    with patch.object(vr.subprocess, "run") as run:
+        vr._run_ticket_migrate(PARENT, DST_VERSION, dry_run)
+
+    expected = ["ticket", "migrate", PARENT, DST_VERSION]
+    assert run.call_args.args[0] == expected + (["--dry-run"] if dry_run else [])
+
+
+def test_skip_message_reports_actual_version_of_carried_child(tmp_path, capsys):
+    """子票自身目標為 0.2.0，實際隨父票搬到 0.1.1，訊息須報實際版本。"""
+    _write_ticket(tmp_path, PARENT, children=f"[{CHILD}]")
+    _write_ticket(tmp_path, CHILD, parent_id=PARENT, what="實作新功能")
+    (tmp_path / "docs" / "todolist.yaml").write_text(
+        f"versions:\n  - version: {SRC_VERSION}\n    status: active\n"
+        f"  - version: {DST_VERSION}\n    status: planned\n"
+        "  - version: 0.2.0\n    status: planned\n", encoding="utf-8")
+    config = dict(vr.DEFAULT_VERSION_RELEASE_CONFIG)
+
+    with patch.object(vr, "get_project_root", return_value=tmp_path), \
+            patch.object(vr, "load_version_release_config", return_value=config), \
+            patch.object(vr.subprocess, "run", side_effect=_real_cli_run(tmp_path)):
+        ok = vr.migrate_overflow_tickets(SRC_VERSION)
+
+    assert ok is True
+    assert f"略過 {CHILD}：已隨父票子樹遷移至版本 {DST_VERSION}" in capsys.readouterr().out
+
+
 def _git(root: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=root, capture_output=True, text=True,
                           check=True).stdout
@@ -133,7 +162,7 @@ def test_full_finish_flow_forwards_pending_tickets_with_ids_unchanged(tmp_path, 
     dst = _tickets_dir(root, DST_VERSION)
     assert f"前移 {PARENT} -> 版本 {DST_VERSION}（票 ID 不變）" in out
     assert f"已遷移 {PARENT} 至版本 {DST_VERSION}" in out
-    assert f"略過 {CHILD}：已隨父票子樹遷移搬到目標版本" in out
+    assert f"略過 {CHILD}：已隨父票子樹遷移至版本 {DST_VERSION}" in out
     assert "Overflow Ticket Mapping" not in out  # 票號不變，沒有對照表
     for ticket_id in (PARENT, CHILD):
         assert (dst / f"{ticket_id}.md").exists()

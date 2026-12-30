@@ -2,7 +2,7 @@
 name: version-release
 description: "版本發布整合工具。Use for: (1) 發布新版本（合併到 main、打 Tag、推送）, (2) 發布前健康檢查（所有 Ticket 完成？CHANGELOG 更新？）, (3) 更新版本文件（worklog 狀態、CHANGELOG）。Use when: 準備發布版本、執行 /version-release check 確認發布前狀態、完成所有 Ticket 後要收尾時。"
 metadata:
-  version: 3.2.3
+  version: 3.2.4
 ---
 
 # Version Release Skill
@@ -91,14 +91,15 @@ metadata:
 新功能（IMP 型別且 `what` 欄位首詞屬新功能動詞「實作/新增/建立/開發」）只取
 patch 為 0 的後繼（minor），其他票型取最近的後繼。找不到符合的開放後繼時才
 回退舊規則（新功能 → minor+1；其餘 → patch+1）。`finish` 對此清單逐張
-執行 `ticket migrate <source_id> <target_version>
---version <target_version>`（票號不變），任一張失敗即中止、不留半搬狀態。**目標版本
+執行 `ticket migrate <source_id> <target_version>`（票號不變；不帶 `--version`，該參數指
+票目前所在版本）。任一張失敗即中止；跨票不是原子操作，已前移的票已提交，重跑會從
+剩餘票續行。**目標版本
 必須已在 `docs/todolist.yaml` 登記**（planned 或 active 皆可），未登記時
 整批阻擋並提示先登記，`finish` 不自動登記。
 
 **前移順序**：依 ID 階層深度排序，父票先於子票（同深度維持原序）。父票的子樹遷移會
-連帶搬走仍為 pending 的子孫，輪到該子孫時來源已不存在：若目標版本目錄有同 ID
-票且其 `version` 欄位等於目標版本，輸出 `[INFO]` 略過；否則仍判失敗並中止。前移清單中的票
+連帶搬走仍為 pending 的子孫，輪到該子孫時來源已不存在：若任一版本目錄有同 ID
+票且其 `version` 欄位不是來源版本，輸出 `[INFO]` 略過並列出該實際版本；否則仍判失敗並中止。前移清單中的票
 若有 completed／closed 祖先（留在原版本），單獨前移後新版本缺父票，輸出 `[WARNING]`
 列出該票與留下的祖先。
 

@@ -2195,7 +2195,7 @@ def _run_ticket_migrate(
 
     票 ID 不變，只改 version 欄位並搬檔。
     """
-    cmd = ["ticket", "migrate", source_id, target_version, "--version", target_version]
+    cmd = ["ticket", "migrate", source_id, target_version]
     if dry_run:
         cmd.append("--dry-run")
     return subprocess.run(cmd, capture_output=True, text=True)
@@ -2239,9 +2239,10 @@ def _warn_terminal_ancestors(overflow: List[Dict], tickets_dir: Path) -> None:
                 break
 
 
-def _is_carried_by_subtree_migration(source_id: str, source_version: str, root: Path) -> bool:
-    """來源票是否已隨前一筆子樹遷移搬走：全域找得到同 ID 票，且其 version 欄位不等於來源版本。
+def _carried_to_version(source_id: str, source_version: str, root: Path) -> Optional[str]:
+    """來源票已隨前一筆子樹遷移搬走時回傳其實際版本，否則回傳 None。
 
+    判定：全域找得到同 ID 票，且其 version 欄位不等於來源版本。
     不看該票自己的目標版本目錄：父子票各自算目標，父票的子樹遷移會把子孫搬到父票的目標。
     """
     for ticket_file in (root / "docs" / "work-logs").rglob(f"tickets/{source_id}.md"):
@@ -2252,16 +2253,16 @@ def _is_carried_by_subtree_migration(source_id: str, source_version: str, root: 
             continue
         found_version = str(data.get("version", "")).lstrip("v")
         if found_version and found_version != source_version:
-            return True
-    return False
+            return found_version
+    return None
 
 
 def migrate_overflow_tickets(version: str, dry_run: bool = False) -> bool:
     """對前移清單逐張執行 ticket migrate 至目標版本。
 
     目標版本必須已在 todolist.yaml 登記（planned 或 active 皆可），未登記時
-    整批阻擋且不自動登記；任一張 migrate 失敗即中止，不留半搬狀態（已成功
-    遷移的票不回滾——需人工檢視後決定補跑剩餘或手動處理）。
+    整批阻擋且不自動登記；任一張 migrate 失敗即中止。跨票不是原子操作：
+    已前移的票已各自提交、不回滾，重跑會從剩餘票續行。
 
     Args:
         version: 目前被判準阻擋的版本號（無 v 前綴）
@@ -2315,8 +2316,9 @@ def migrate_overflow_tickets(version: str, dry_run: bool = False) -> bool:
         source_id = ticket["id"]
         target_version = ticket["target_version"]
         if not dry_run and not (tickets_dir / ticket["file"]).exists():
-            if _is_carried_by_subtree_migration(source_id, version, root):
-                print_info(f"[INFO] 略過 {source_id}：已隨父票子樹遷移搬到目標版本")
+            carried_version = _carried_to_version(source_id, version, root)
+            if carried_version:
+                print_info(f"[INFO] 略過 {source_id}：已隨父票子樹遷移至版本 {carried_version}")
                 continue
             print_error(
                 f"前移失敗，中止：{source_id} 來源不存在，且全域找不到 version 欄位不是 "
@@ -4714,7 +4716,8 @@ def main():
                     return 1
                 warn_if_frozen_without_blockers(version)
 
-            # finish：先對前移清單逐張 migrate，任一張失敗即中止（不留半搬狀態）
+            # finish：先對前移清單逐張 migrate，任一張失敗即中止。跨票不是原子操作：
+            # 已前移的票已提交，重跑會從剩餘票續行
             if args.command == "finish":
                 print_section("Step 0: Migrate Overflow Tickets")
                 if not migrate_overflow_tickets(version, dry_run):
