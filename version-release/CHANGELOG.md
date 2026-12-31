@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 3.2.5（2026-12-31）— 本版變更：
+
+- **框架測試的 pytest 暫存不再累積**：框架測試的暫存在案例通過後即刪除，只留最近一輪失敗的案例。hooks、scripts，以及 ticket、worktree、doc、project-init、skill-sync、version-release 六個 skill 的測試設定都已套用（tarrragon/claude#232）。
+
 **Version**: 3.2.4（2026-12-30）— 本版變更：
 
 - **`finish` 前移在第一張票就中止**：呼叫 `ticket migrate` 時不再帶 `--version`（該參數指票目前所在的版本，帶目標版本會被拒絕）。略過隨父票搬移的子票時，訊息改列實際所在版本。

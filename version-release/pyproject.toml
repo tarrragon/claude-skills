@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "version-release"
-version = "3.2.4"
+version = "3.2.5"
 description = "Version Release Tool for Monorepo"
 readme = "SKILL.md"
 requires-python = ">=3.10"
@@ -17,6 +17,11 @@ version-release = "version_release:main"
 [tool.hatch.build.targets.wheel]
 sources = ["scripts"]
 only-include = ["scripts/version_release.py"]
+
+[tool.pytest.ini_options]
+# 通過的案例結束時就刪掉暫存，失敗的保留到下一輪；逐案例複製框架的測試一輪會寫出 1 GB 以上
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = "1"
 
 [dependency-groups]
 dev = [
