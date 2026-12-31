@@ -2,6 +2,11 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.34.2（2026-12-31）— 本版變更：
+
+- **SessionStart hook 以 UTF-8 解碼子行程輸出**：系統編碼不是 UTF-8 的環境（如 cp950 的 Windows 第一次啟動，`PYTHONUTF8` 尚未生效）原本會解碼失敗。SessionStart 的 hook 與它們載入的 `.claude/lib` 模組現在指定 `encoding="utf-8"`；執行 Python 子行程的四處另傳 `PYTHONIOENCODING` 與 `PYTHONUTF8`。子行程輸出不是有效的 UTF-8 時改為替代字元（`run_git_command` 維持回傳失敗）。以 macOS 的 Big5 語系與替身驗證，沒有在 Windows 實機驗證（tarrragon/claude#235）。
+- **殭屍 worktree 清理不再遺失檔名含中文的未追蹤檔**：Windows 上設了 `core.quotepath=false` 時，worktree 內檔名含中文的未追蹤檔原本會被判為沒有變更，隨 worktree 一起被移除；現在保留（tarrragon/claude#235）。
+
 **Version**: 1.34.1（2026-12-30）— 本版變更：
 
 - **交接段落認得新格式票號**：`ticket handoff --from-worklog` 與回應結束時的交接檢查接受 `<標籤>-<流水號>`，要寫完整票號，四碼短號不認。交接檢查改以票號找票檔，搬過版本的票也讀得到狀態，已結案的不再列為缺漏或孤立。

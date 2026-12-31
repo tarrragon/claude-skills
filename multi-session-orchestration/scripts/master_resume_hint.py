@@ -85,7 +85,7 @@ def read_json_file(path: Path) -> dict | None:
 def ps_field(pid: int, field: str) -> str | None:
     """以 ps 取行程欄位；行程不存在或 ps 無法執行時回傳 None（呼叫端把 None 當「無此行程」，不需另記錯）。"""
     try:
-        out = subprocess.run(["ps", "-o", f"{field}=", "-p", str(pid)], capture_output=True, text=True, timeout=5, env=PS_ENV)
+        out = subprocess.run(["ps", "-o", f"{field}=", "-p", str(pid)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5, env=PS_ENV)
     except (OSError, subprocess.SubprocessError):
         return None
     text = out.stdout.strip()
@@ -302,7 +302,8 @@ def query_feedback(project_dir: Path, since: datetime) -> tuple[list | None, str
     try:
         result = subprocess.run(
             command, cwd=project_dir, capture_output=True, encoding="utf-8",
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=FEEDBACK_TIMEOUT_SECONDS,
+            env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUTF8": "1"},
+            timeout=FEEDBACK_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
         return None, f"逾時 {FEEDBACK_TIMEOUT_SECONDS} 秒"
