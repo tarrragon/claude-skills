@@ -754,6 +754,30 @@ class TestExemptList:
         hits = mg.find_exempt_file_reads(tmp_path)
         assert hits == [("test/a_test.dart", "docs/work-logs/v1/tickets/1.0.0-W1-001.md")]
 
+    @pytest.mark.parametrize("line, flagged", [
+        ("File('{p}')", True),
+        ("io.File('{p}')", True),
+        ("Path('{p}')", True),
+        ("pathlib.Path('{p}')", True),
+        ("readFile('{p}')", True),
+        ("loadFile('{p}')", True),
+        ("readTicketFile('{p}')", True),
+        ("readPath('{p}')", True),
+        ("_Path('{p}')", True),
+        ("isolateFile('{p}')", True),
+        ("isScanInputPath('{p}')", False),
+        ("isTicketFile('{p}')", False),
+        ("util.isTicketFile('{p}')", False),
+        ("isTicketFile(readFile('{p}'))", True),
+    ])
+    def test_guard_exempts_only_is_prefixed_predicates(self, tmp_path, line, flagged):
+        ticket = "docs/work-logs/v1/tickets/1.0.0-W1-001.md"
+        (tmp_path / ticket).parent.mkdir(parents=True)
+        (tmp_path / ticket).write_text("x")
+        (tmp_path / "test").mkdir()
+        (tmp_path / "test/a_test.dart").write_text(line.format(p=ticket) + ";\n")
+        assert bool(mg.find_exempt_file_reads(tmp_path)) is flagged
+
     def test_no_test_reads_exempt_files(self):
         assert mg.find_exempt_file_reads(ROOT) == []
 

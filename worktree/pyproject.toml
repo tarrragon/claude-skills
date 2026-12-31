@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "worktree-skill"
-version = "1.14.1"
+version = "1.14.2"
 description = "Git Worktree Management SKILL for Claude Code"
 requires-python = ">=3.11"
 # 與 hooks/session-start-merged-worktree-audit-hook.py 的 PEP 723 宣告同步：
@@ -17,6 +17,11 @@ worktree = "scripts.worktree_manager:main"
 
 [tool.setuptools.packages.find]
 include = ["scripts*"]
+
+[tool.pytest.ini_options]
+# 通過的案例結束時就刪掉暫存，失敗的保留到下一輪；逐案例複製框架的測試一輪會寫出 1 GB 以上
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = "1"
 
 # PC-124 修復：dev deps 改用 PEP 735 dependency-groups 宣告。
 # uv run --project . 預設安裝 dev group；原 optional-dependencies extras 不會被預設安裝，

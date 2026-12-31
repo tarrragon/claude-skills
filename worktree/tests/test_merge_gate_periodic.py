@@ -5,6 +5,8 @@ main 定期全套件：觸發條件、紅燈二分定位、暫停受影響套件
 .claude/skills/foo/foo.py 是否有 BROKEN 字樣。名額空閒與啟動子程序以注入函式取代。
 """
 
+import errno
+import io
 import json
 import os
 import signal
@@ -1614,6 +1616,26 @@ class EnvRunner(FakeRunner):
         return super().__call__(argv, cwd)
 
 
+class RaisingRunner(FakeRunner):
+    """skill:foo 執行途中拋出指定例外，其他套件照 FakeRunner。"""
+
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def __call__(self, argv, cwd):
+        if "pub" not in argv and _suite_of(argv) == "skill:foo":
+            raise self.error
+        return super().__call__(argv, cwd)
+
+
+class FullText(io.StringIO):
+    """所在磁碟寫滿的 stdout／stderr。"""
+
+    def write(self, _text):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
 def _low_disk(monkeypatch, free):
     monkeypatch.setattr(sys.modules[mg.memory_snapshot.__module__], "_free_disk_bytes", lambda _p: free)
 
@@ -1638,6 +1660,33 @@ class TestEnvErrorPeriodic:
         assert [s for s, _ in runner.runs].count("skill:foo") == 1  # 不重跑、不二分
         assert "套件 skill:foo：環境錯誤" in log_text(repo)
         assert "先處理環境再重送，不是程式問題" in log_text(repo)
+
+    @pytest.mark.parametrize("code", [errno.ENOSPC, errno.ENOMEM])
+    @pytest.mark.parametrize("output_full", [False, True])
+    def test_raised_env_errno_is_recorded_and_round_finishes(self, repo, monkeypatch, code, output_full):
+        base = baseline(repo)
+        head = merge_change(repo, 1, FOO, "VALUE = 2\n")
+        runner = RaisingRunner(OSError(code, os.strerror(code)))
+        if output_full:
+            monkeypatch.setattr(sys, "stdout", FullText())
+            monkeypatch.setattr(sys, "stderr", FullText())
+        result = periodic(repo, runner).run()
+        state = read_state(repo)
+        assert result["result"] == "undetermined" and result["red"] == []
+        assert state["env_errors"]["skill:foo"]["head"] == head
+        assert os.strerror(code) in state["env_errors"]["skill:foo"]["detail"]
+        assert state["blocked"] == {} and "running" not in state
+        assert state["suite_green"]["skill:foo"] == base
+        assert "flutter" in [s for s, _ in runner.runs]  # 其餘套件照跑
+
+    def test_other_oserror_is_not_env_error(self, repo):
+        """對照：權限不足不是環境錯誤，照拋且不寫入本輪結果。"""
+        base = baseline(repo)
+        merge_change(repo, 1, FOO, "VALUE = 2\n")
+        with pytest.raises(PermissionError):
+            periodic(repo, RaisingRunner(PermissionError(errno.EACCES, "denied"))).run()
+        state = read_state(repo)
+        assert state["last_run"]["head"] == base and state["env_errors"] == {}
 
     def test_summary_line_keeps_red_and_blocks(self, repo):
         baseline(repo)

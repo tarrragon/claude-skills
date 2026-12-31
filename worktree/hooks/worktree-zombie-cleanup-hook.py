@@ -151,7 +151,7 @@ def check_pid_alive(pid: int) -> Tuple[bool, str]:
         result = subprocess.run(
             ["ps", "-p", str(pid), "-o", "comm="],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=5,
         )
     except (subprocess.SubprocessError, FileNotFoundError, OSError):
@@ -175,7 +175,7 @@ def is_worktree_dirty(worktree_path: Path) -> bool:
         result = subprocess.run(
             ["git", "-C", str(worktree_path), "--no-optional-locks", "status", "--porcelain"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -229,7 +229,7 @@ def is_branch_merged(project_root: Path, branch: str, base: str = "main") -> boo
         result = subprocess.run(
             ["git", "-C", str(project_root), "log", f"{base}..{branch}", "--oneline"],
             capture_output=True,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
             timeout=timeout,
         )
     except subprocess.TimeoutExpired:
@@ -265,7 +265,7 @@ def delete_branch_if_merged(project_root: Path, branch: str, name: str, logger) 
         result = run_with_graceful_timeout(
             ["git", "-C", str(project_root), "branch", "-d", branch],
             timeout,
-            text=True,
+            text=True, encoding="utf-8", errors="replace",
         )
     except (subprocess.SubprocessError, FileNotFoundError, OSError) as exc:
         logger.error("[%s] 刪除分支 %s 執行失敗: %s", name, branch, exc)
@@ -288,7 +288,7 @@ def remove_worktree(project_root: Path, worktree_path: Path, name: str, logger) 
             _log_budget_exhausted("remove_worktree", " ".join(cmd[3:5]), "放棄清理")
             return False
         try:
-            result = run_with_graceful_timeout(cmd, timeout, text=True)
+            result = run_with_graceful_timeout(cmd, timeout, text=True, encoding="utf-8", errors="replace")
         except (subprocess.SubprocessError, FileNotFoundError, OSError) as exc:
             logger.error("[%s] %s 執行失敗: %s", name, " ".join(cmd[3:]), exc)
             return False

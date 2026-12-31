@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stderr, redirect_stdout
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Iterator, Optional
@@ -29,8 +29,8 @@ try:
     )
     from .gate_snapshot import _sigterm_as_interrupt, _snapshot_warning, merge_snapshot
     from .merge_cas import (
-        ENV_ERROR_ADVICE, GREEN, KIND_GREEN, KIND_RED, SuiteVerdict, has_no_result, is_env_error,
-        is_not_executed, is_undetermined,
+        _ENV_ERRNOS, ENV_ERROR_ADVICE, GREEN, KIND_ENV_ERROR, KIND_GREEN, KIND_RED, SuiteVerdict, has_no_result,
+        is_env_error, is_not_executed, is_undetermined,
     )
     from .merge_gate import (
         BATCH_MAX_ENV, FLUTTER_MARKER_FILE, _python_suite_parts, _run_suites, _short, _skill_has_tests,
@@ -47,8 +47,8 @@ except ImportError:
     )
     from gate_snapshot import _sigterm_as_interrupt, _snapshot_warning, merge_snapshot
     from merge_cas import (
-        ENV_ERROR_ADVICE, GREEN, KIND_GREEN, KIND_RED, SuiteVerdict, has_no_result, is_env_error,
-        is_not_executed, is_undetermined,
+        _ENV_ERRNOS, ENV_ERROR_ADVICE, GREEN, KIND_ENV_ERROR, KIND_GREEN, KIND_RED, SuiteVerdict, has_no_result,
+        is_env_error, is_not_executed, is_undetermined,
     )
     from merge_gate import (
         BATCH_MAX_ENV, FLUTTER_MARKER_FILE, _python_suite_parts, _run_suites, _short, _skill_has_tests,
@@ -292,6 +292,28 @@ def _count_undetermined(prev, head: str, reason: str) -> dict:
             "head": head, "last_line": found.group(1) if found else reason.splitlines()[0][:_LAST_LINE_MAX_CHARS]}
 
 
+class _TolerantStream:
+    """stdout／stderr 的代理：寫不進去時丟棄該次輸出。日誌所在磁碟寫滿時，通知寫不出去不可中斷本輪。"""
+
+    def __init__(self, stream):
+        self._stream = stream
+
+    def write(self, text: str) -> int:
+        try:
+            return self._stream.write(text)
+        except OSError:  # 輸出管道本身壞了，沒有地方可以回報；結果另寫進狀態檔
+            return len(text)
+
+    def flush(self) -> None:
+        try:
+            self._stream.flush()
+        except OSError:  # 同 write
+            pass
+
+    def __getattr__(self, name: str):
+        return getattr(self._stream, name)
+
+
 class PeriodicSuite:
     """main 定期全套件：評估觸發、在 main head 快照跑全部套件、紅燈二分定位並維護暫停中套件。"""
 
@@ -435,6 +457,10 @@ class PeriodicSuite:
 
     def run(self) -> dict:
         """在 main head 快照跑全部套件；紅燈套件二分定位並暫停，綠燈套件解除暫停。"""
+        with redirect_stdout(_TolerantStream(sys.stdout)), redirect_stderr(_TolerantStream(sys.stderr)):
+            return self._run_claimed()
+
+    def _run_claimed(self) -> dict:
         claimed = self._claim()
         if claimed is None:
             return {"result": "skipped", "reason": "已有一輪定期全套件在執行"}
@@ -596,9 +622,16 @@ class PeriodicSuite:
 
     def _run_one(self, suite: str, snap: str, tag: str, paths: Optional[list] = None,
                  files: Optional[list] = None) -> SuiteVerdict:
-        return _run_suites([suite], snap, self.repo, self.runner, self.repo, tag=tag, paths=paths,
-                           line_prefix=PERIODIC_LINE_PREFIX, subsets={suite: files} if files else None,
-                           pin_config=bool(files))
+        """執行途中拋出磁碟寫滿或記憶體不足的 OSError 判環境錯誤（同合併前檢查），其他例外照拋。"""
+        try:
+            return _run_suites([suite], snap, self.repo, self.runner, self.repo, tag=tag, paths=paths,
+                               line_prefix=PERIODIC_LINE_PREFIX, subsets={suite: files} if files else None,
+                               pin_config=bool(files))
+        except OSError as exc:
+            if exc.errno not in _ENV_ERRNOS:
+                raise
+            return SuiteVerdict(KIND_ENV_ERROR, f"[{suite}] 環境錯誤；{ENV_ERROR_ADVICE}\n"
+                                                f"  {ENV_DETAIL_HEAD}執行途中拋出 {exc}")
 
     def _run_segmented(self, suite: str, segments: list, snap: str, head: str, paths: list) -> SuiteVerdict:
         """逐段讓位、取名額、執行；第一個非綠燈的段即回傳其裁決。全綠回 GREEN。"""

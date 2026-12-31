@@ -1096,6 +1096,14 @@ class _SilenceClock:
             return time.monotonic() - self._last
 
 
+def _warn_if_possible(message: str) -> None:
+    """寫 stderr；stderr 也寫不進去（例如日誌在同一顆寫滿的磁碟上）時放棄這則警告，不影響套件結果。"""
+    try:
+        sys.stderr.write(message + "\n")
+    except OSError:  # 沒有其他可用的輸出管道
+        pass
+
+
 class _PartialSink:
     """輸出旁置檔（<路徑>.partial）：每塊輸出即時寫入並送出，逾時或中斷時也看得到停在哪裡。
 
@@ -1112,7 +1120,7 @@ class _PartialSink:
             target.parent.mkdir(parents=True, exist_ok=True)
             self._fh = open(target, "wb")
         except OSError as exc:
-            sys.stderr.write(f"[WARNING] merge-gate 輸出旁置檔開啟失敗，本次不留旁置檔：{exc}\n")
+            _warn_if_possible(f"[WARNING] merge-gate 輸出旁置檔開啟失敗，本次不留旁置檔：{exc}")
 
     def write(self, chunk: bytes) -> None:
         with self._lock:
@@ -1122,15 +1130,22 @@ class _PartialSink:
                 self._fh.write(chunk)
                 self._fh.flush()
             except OSError as exc:
-                sys.stderr.write(f"[WARNING] merge-gate 輸出旁置檔寫入失敗，停止寫入：{exc}\n")
-                self._fh.close()
-                self._fh = None
+                self._stop()
+                _warn_if_possible(f"[WARNING] merge-gate 輸出旁置檔寫入失敗，停止寫入：{exc}")
 
     def close(self) -> None:
         with self._lock:
-            if self._fh is not None:
-                self._fh.close()
-                self._fh = None
+            self._stop()
+
+    def _stop(self) -> None:
+        """先停用再關檔：關檔會重試沒寫完的緩衝，磁碟寫滿時同樣失敗。"""
+        fh, self._fh = self._fh, None
+        if fh is None:
+            return
+        try:
+            fh.close()
+        except OSError as exc:
+            _warn_if_possible(f"[WARNING] merge-gate 輸出旁置檔關閉失敗，內容可能不完整：{exc}")
 
 
 def _drain(stream, chunks: list, clock: _SilenceClock, failures: list, sink: Optional[_PartialSink] = None) -> None:
@@ -2169,7 +2184,8 @@ def main(argv: Optional[list] = None) -> int:
 
 _PATH_TOKEN = re.compile(r"docs/work-logs/[^\s'\"`)\]}>,]+\.(?:md|txt)")
 # 同一行出現這些讀取寫法才算「讀取實際檔案」；純路徑字串比對與 JSON 資料夾具不算
-_READ_CALL = re.compile(r"File\(|readAs|open\(|Path\(|read_text|read_bytes|\bcat\b|\.read\(|load\(")
+# 名稱以 File、Path 結尾的函式也算（readFile( 等輔助函式會讀檔）；is 開頭的判斷函式只比對字串，除外
+_READ_CALL = re.compile(r"\b(?!is[A-Z_])\w*(?:File|Path)\(|readAs|open\(|read_text|read_bytes|\bcat\b|\.read\(|load\(")
 _CODE_SUFFIXES = (".py", ".sh", ".dart")
 _TEST_SCAN_DIRS = ("test", "integration_test")
 

@@ -7,6 +7,8 @@ _run_suites 把每個實跑套件的靜默值寫進 worktree-merge.log。只記�
 靜默值的斷言只比較兩組子程序或取下限（程序睡眠的秒數），不設絕對上限：負載高時靜默只會變長。
 """
 
+import errno
+import io
 import os
 import re
 import signal
@@ -540,6 +542,42 @@ class TestPartialFile:
                                     output_path=str(blocker / "sub" / "out.log"))
         assert (rc, out) == (0, "ok\n")
         assert "旁置檔" in capsys.readouterr().err
+
+
+class _FullFile(io.BytesIO):
+    """寫滿的磁碟：寫入失敗，關檔時重試緩衝也失敗。"""
+
+    def write(self, _data):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def close(self):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    def __del__(self):
+        pass
+
+
+class _FullText(io.StringIO):
+    def write(self, _text):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+
+class TestPartialFileOnFullDisk:
+    @pytest.fixture(autouse=True)
+    def full_partial(self, monkeypatch):
+        monkeypatch.setattr(mg, "open", lambda *_a, **_k: _FullFile(), raising=False)
+
+    def test_result_is_kept_and_warned(self, tmp_path, capsys):
+        rc, out = mg.default_runner([sys.executable, "-c", "print('ok')"], str(tmp_path),
+                                    output_path=str(tmp_path / "out.log"))
+        assert (rc, out) == (0, "ok\n")
+        assert "旁置檔寫入失敗" in capsys.readouterr().err
+
+    def test_result_is_kept_when_stderr_is_full_too(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(sys, "stderr", _FullText())
+        rc, out = mg.default_runner([sys.executable, "-c", "print('ok')"], str(tmp_path),
+                                    output_path=str(tmp_path / "out.log"))
+        assert (rc, out) == (0, "ok\n")
 
 
 class TestLastStartedTest:

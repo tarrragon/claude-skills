@@ -2,6 +2,14 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.14.2（2026-12-31）— 本版變更：
+
+- **框架測試的 pytest 暫存不再累積**：框架測試的暫存在案例通過後即刪除，只留最近一輪失敗的案例。hooks、scripts，以及 ticket、worktree、doc、project-init、skill-sync、version-release 六個 skill 的測試設定都已套用（tarrragon/claude#232）。
+- **定期全套件執行途中遇磁碟寫滿時記為環境錯誤**：旁置檔或 stdout、stderr 寫不進去時丟棄該次寫入，套件照自己的結果判定；套件執行途中拋出磁碟寫滿或記憶體不足時記為環境錯誤，其餘套件照跑。建立快照時就寫滿，或最後狀態檔仍寫不進去時，還是會以例外結束（tarrragon/claude#212）。
+- **SessionStart hook 以 UTF-8 解碼子行程輸出**：系統編碼不是 UTF-8 的環境（如 cp950 的 Windows 第一次啟動，`PYTHONUTF8` 尚未生效）原本會解碼失敗。SessionStart 的 hook 與它們載入的 `.claude/lib` 模組現在指定 `encoding="utf-8"`；執行 Python 子行程的四處另傳 `PYTHONIOENCODING` 與 `PYTHONUTF8`。子行程輸出不是有效的 UTF-8 時改為替代字元（`run_git_command` 維持回傳失敗）。以 macOS 的 Big5 語系與替身驗證，沒有在 Windows 實機驗證（tarrragon/claude#235）。
+- **殭屍 worktree 清理不再遺失檔名含中文的未追蹤檔**：Windows 上設了 `core.quotepath=false` 時，worktree 內檔名含中文的未追蹤檔原本會被判為沒有變更，隨 worktree 一起被移除；現在保留（tarrragon/claude#235）。
+- **框架測試不再因專案自有的檔、skill 與宣告而紅燈**：line-board 對應的測試改用暫存目錄的宣告檔；POSIX 介面與 skill 版號的現況檢查只在框架上游執行，其他專案略過；豁免檔讀取守衛不再把 `is` 開頭的判斷函式當成讀檔（tarrragon/claude#117、tarrragon/claude#181）。
+
 **Version**: 1.14.1（2026-12-30）— 本版變更：
 
 - **新格式票號的端到端測試**：補上認領、結案、搬移、查詢、關票、改號，以及 worktree 建立與合併、保留分支、各閘門 hook 的新舊格式對照案例。只加測試，行為不變。

@@ -479,13 +479,18 @@ def _git(repo, *args):
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    """main 上有 base.txt；chdir 到 repo 使 hook 內 run_git 作用於此 repo。"""
-    _git(tmp_path, "init", "-q", "-b", "main")
-    (tmp_path / "base.txt").write_text("base\n")
-    _git(tmp_path, "add", "base.txt")
-    _git(tmp_path, "commit", "-q", "-m", "base")
-    monkeypatch.chdir(tmp_path)
-    return tmp_path
+    """main 上有 base.txt；chdir 到 repo 使 hook 內 run_git 作用於此 repo。
+
+    repo 是 tmp_path 的子目錄：旁邊的 worktree 才會隨 tmp_path 一起刪除，不殘留給重用同一路徑的案例。
+    """
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    (root / "base.txt").write_text("base\n")
+    _git(root, "add", "base.txt")
+    _git(root, "commit", "-q", "-m", "base")
+    monkeypatch.chdir(root)
+    return root
 
 
 def _commit_on_branch(repo, branch, filename, content):
