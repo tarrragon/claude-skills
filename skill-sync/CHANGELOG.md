@@ -2,6 +2,10 @@
 
 新到舊。版號有三個住址，bump 時必須一起動：本檔最上方的 `**Version**:` 條目、`SKILL.md` frontmatter 的 `metadata.version`、`pyproject.toml` 的 `project.version`。三者相等由 `tests/test_cli.py::test_three_version_addresses_agree` 斷言，漏動任何一處測試即紅並印出三個值。（`uv.lock` 也帶版號，但由 uv 依 `pyproject.toml` 自動重算，不是人工住址。）規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.30.6（2026-12-31）— 本版變更：
+
+- **框架測試的 pytest 暫存不再累積**：框架測試的暫存在案例通過後即刪除，只留最近一輪失敗的案例。hooks、scripts，以及 ticket、worktree、doc、project-init、skill-sync、version-release 六個 skill 的測試設定都已套用（tarrragon/claude#232）。
+
 **Version**: 1.30.5（2026-12-30）— 本版變更：
 
 - **公開外流檢查擋新格式票號**：skill-sync 的可攜性檢查與 teaching-sync 的送件檢查會擋下 `<標籤>-<流水號>`。字母開頭又帶數字的三碼縮寫接四位以上數字時形狀相同，也會被擋：skill-sync 在該行加 `portability-allow` 標記，teaching-sync 改寫該詞。殘留偵測另提示標籤不屬於本專案的票號，不擋推送。
