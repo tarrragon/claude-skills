@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`project_init/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.8.1（2026-12-31）— 本版變更：
+
+- **框架測試的 pytest 暫存不再累積**：框架測試的暫存在案例通過後即刪除，只留最近一輪失敗的案例。hooks、scripts，以及 ticket、worktree、doc、project-init、skill-sync、version-release 六個 skill 的測試設定都已套用（tarrragon/claude#232）。
+
 **Version**: 1.8.0（2026-12-28）— 本版變更：
 
 - **列出沒有進版控的專案宣告檔**（tarrragon/claude#220）：SessionStart 的 gitignore 檢查與 `project-init onboard` 列出被忽略或未追蹤的專案宣告檔（`merge-gate.yaml`、`hook-registry.yaml`、`sync-base.json` 等）與各自會失效的功能。原本沒有待辦的專案，若有宣告檔沒進版控，`project-init onboard` 的結束碼會由 0 變 1。

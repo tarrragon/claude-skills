@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "project-init"
-version = "1.8.0"
+version = "1.8.1"
 description = "Environment initialization tool - 環境初始化工具，檢查和設定開發環境"
 readme = "SKILL.md"
 requires-python = ">=3.11"
@@ -34,6 +34,9 @@ include = [
 ]
 
 [tool.pytest.ini_options]
+# 通過的案例結束時就刪掉暫存，失敗的保留到下一輪；逐案例複製框架的測試一輪會寫出 1 GB 以上
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = "1"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
