@@ -12,6 +12,10 @@
 前三次的同型缺陷。**這一項檢查是壓縮專用的**：既有的「同一件事寫了幾種形式」對展開有鑑別力，
 對壓縮沒有——壓縮的產物只有一種形式，它只是錯的。
 
+**Version**: 1.30.4（2026-12-31）— 本版變更：
+
+- **框架測試不再因專案自有的檔、skill 與宣告而紅燈**：line-board 對應的測試改用暫存目錄的宣告檔；POSIX 介面與 skill 版號的現況檢查只在框架上游執行，其他專案略過；豁免檔讀取守衛不再把 `is` 開頭的判斷函式當成讀檔（tarrragon/claude#117、tarrragon/claude#181）。
+
 **Version**: 1.30.3（2026-12-28）— 本版變更：
 
 - **撤除十支框架自檢的 SessionStart 註冊**（檔案保留）：九支的檢查改由框架測試執行，`hook-health-monitor` 由 `hook-liveness-summary` 與 `ticket track hook-health` 取代。下游不再於啟動時看到這些檢查（schema 漂移、sync 排除清單、error-patterns 索引、skill 禁用詞與體量與殘留、agent 定義、檔案行數與 auto-load 預算），需要時手動執行對應的 hook 檔。`skill-banned-term-scan` 的「代碼」改為只在程式碼義命中，國家代碼、控制代碼等識別代碼不再被報。下游 sync-pull 後不會補登這十支（列於 `hook-exclude-list.json`）。接手的現況測試只在框架上游執行，下游自動略過；其中檔案行數清單、SKILL 體量清單、auto-load 上限、skill 禁用詞清單、error-pattern 索引五項，上游也只在發版前執行：在 `.claude/hooks` 下 `FRAMEWORK_RELEASE_CHECK=1 uv run pytest tests/test_session_start_framework_self_checks.py`。
