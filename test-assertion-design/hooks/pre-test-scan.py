@@ -7,7 +7,8 @@
 Pre-Test Scan Hook - 在執行測試前掃描異步資源問題
 
 這是一個 PreToolUse Hook，在 Claude Code 執行 flutter test 或 dart test 前觸發。
-如果發現問題，會阻止測試執行並顯示修復建議。
+只掃命令指定的 .dart 檔；發現問題時以 additionalContext 提醒模型，不阻擋測試。
+命令沒有指定檔案、指定的是目錄或檔案不存在時不掃。
 
 為何需要: 測試含未釋放的非同步資源時整批卡住，執行前掃描比逾時後排查便宜。
 來源: CHANGELOG 2.19.0
@@ -23,8 +24,6 @@ Hook 輸入格式（JSON）：
 """
 
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 
@@ -33,6 +32,11 @@ if str(_claude_dir) not in sys.path:
     sys.path.insert(0, str(_claude_dir))
 
 from lib import run_hook_safely  # noqa: E402
+from lib.hook_io import emit_hook_output  # noqa: E402
+from lib.test_command_parse import RUNNER_DART, RUNNER_FLUTTER, find_test_invocations  # noqa: E402
+
+_SKILL_DIR = _claude_dir / "skills" / "test-assertion-design"
+_MAX_LISTED = 10
 
 
 def main() -> int:
@@ -57,74 +61,38 @@ def main() -> int:
     if not command:
         return 0
 
-    # 檢查是否為測試命令
-    if 'flutter test' not in command and 'dart test' not in command:
+    files = _specified_test_files(command)
+    if not files:
         return 0
 
-    # 提取測試路徑
-    test_path = _extract_test_path(command)
-    if not test_path:
-        # 無法確定路徑，預設掃描整個 test 目錄
-        test_path = 'test/'
+    sys.path.insert(0, str(_SKILL_DIR / "scripts"))
+    from async_resource_scanner import scan_file
 
-    # 確認路徑存在
-    path = Path(test_path)
-    if not path.exists():
-        # 路徑不存在，讓測試命令自己報錯
-        return 0
-
-    # 調用掃描腳本
-    script_dir = Path(__file__).parent.parent / 'scripts'
-    scanner_script = script_dir / 'async_resource_scanner.py'
-
-    if not scanner_script.exists():
-        print(f"[WARN]️  掃描腳本不存在: {scanner_script}")
-        return 0
-
-    # 執行掃描（嚴格模式）
-    cmd = ['uv', 'run', str(scanner_script), str(path)]
-    if path.is_dir():
-        cmd.append('--recursive')
-
-    try:
-        result = subprocess.run(
-            cmd,
-            capture_output=False,
-            text=True,
-            cwd=os.getcwd()
-        )
-        return result.returncode
-    except Exception as e:
-        print(f"[WARN]️  執行掃描腳本失敗: {e}")
-        return 0
+    issues = [issue for path in files for issue in scan_file(path).issues]
+    if issues:
+        emit_hook_output("PreToolUse", _reminder(issues))
+    return 0
 
 
-def _extract_test_path(command: str) -> str:
-    """從測試命令中提取測試路徑"""
-    parts = command.split()
+def _specified_test_files(command: str) -> list[Path]:
+    """命令中 flutter／dart 測試明確指定、且存在的 .dart 檔；解析不到或只有目錄時回空清單。"""
+    invocations = find_test_invocations(command) or []
+    tokens = [token for inv in invocations if inv.runner in (RUNNER_FLUTTER, RUNNER_DART)
+              for token in inv.statement]
+    return [Path(token) for token in dict.fromkeys(tokens)
+            if token.endswith(".dart") and Path(token).is_file()]
 
-    # 跳過命令本身
-    skip_next = False
-    for i, part in enumerate(parts):
-        if skip_next:
-            skip_next = False
-            continue
 
-        # 跳過選項和其參數
-        if part.startswith('-'):
-            if part in ('-t', '--tags', '--exclude-tags', '--name', '--plain-name'):
-                skip_next = True
-            continue
-
-        # 跳過 flutter/dart test 命令
-        if part in ('flutter', 'dart', 'test', 'timeout', '&&', '||'):
-            continue
-
-        # 檢查是否為路徑
-        if part.endswith('.dart') or part.startswith('test/'):
-            return part
-
-    return ''
+def _reminder(issues: list) -> str:
+    """組提醒文字：前 _MAX_LISTED 筆逐筆列出，其餘只寫筆數。"""
+    lines = ["[pre-test-scan] 這次要跑的測試檔有 {} 個非同步資源問題，可能讓測試卡住。"
+             "這是提醒，測試照常執行。".format(len(issues))]
+    lines += ["- {} 第 {} 行：{}".format(i.file_path, i.line_number, i.description)
+              for i in issues[:_MAX_LISTED]]
+    if len(issues) > _MAX_LISTED:
+        lines.append("- 其餘 {} 個未列出".format(len(issues) - _MAX_LISTED))
+    lines.append("清理寫法見 .claude/skills/test-assertion-design/references/dart.md")
+    return "\n".join(lines)
 
 
 if __name__ == '__main__':

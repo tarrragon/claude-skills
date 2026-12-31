@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.11.1（2026-12-31）— 本版變更：
+
+- **pre-test-scan 改為提醒，且只掃命令指定的檔**：原本的提醒沒有送到模型（結束碼 1 加純文字輸出），測試照常執行；沒有指定檔案時還會掃整個 `test/`。現在只掃命令指定且存在的 `.dart` 檔，發現問題時以 `additionalContext` 提醒（最多列 10 筆），結束碼 0，不阻擋測試；指定目錄或沒有指定檔案時不掃。
+
 **Version**: 1.11.0（2026-12-30）— 本版變更：
 
 - **測試斷言規則的語言專屬段移到 skill**：Jest 四規則與 Dart D1 至 D4 逐字移到 `test-assertion-design` skill 的語言包，規則檔留不分語言的底線與路由。可觀測性規則不再寫死 Dart 的日誌工具，平台互動日誌點表只留在 `references/observability-rules.md`（tarrragon/claude#183）。

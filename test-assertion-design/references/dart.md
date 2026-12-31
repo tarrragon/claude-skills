@@ -222,7 +222,7 @@ uv run .claude/skills/test-assertion-design/scripts/async_resource_scanner.py \
 
 ### Hook 模式
 
-腳本已整合為 PreToolUse Hook，在執行 `flutter test` 或 `dart test` 前自動觸發掃描。
+`hooks/pre-test-scan.py` 是 PreToolUse Hook，在執行 `flutter test` 或 `dart test` 前只掃命令指定的 `.dart` 檔。發現問題時提醒模型，不阻擋測試；命令沒有指定檔案或指定目錄時不掃，要掃整個目錄用上方的命令行模式。
 
 ## 診斷流程
 
