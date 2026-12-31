@@ -244,8 +244,8 @@ def create_id_allocation_lock(tickets_dir: Path) -> Iterator[None]:
       （stderr warn + 無鎖續行），理由見 _try_acquire_create_lock docstring。
 
     Lock file：優先為 ``{git-common-dir}/ticket-create-locks/all-versions.ticket-create.lock``；
-    非 git 環境降級為 ``{tickets_dir}/.ticket-create.lock``（`.gitignore` 的
-    `docs/**/.ticket-create.lock` 涵蓋；crash 後 OS 自動回收 fd 釋鎖，殘留檔不影響 reuse）。
+    非 git 環境降級為 ``{tickets_dir}/.ticket-create.lock``（沒有 git，不需要忽略規則；
+    crash 後 OS 自動回收 fd 釋鎖，殘留檔不影響 reuse）。
 
     使用方式::
 

@@ -28,6 +28,8 @@ def stale_cli(tmp_path, monkeypatch):
     monkeypatch.setattr(hook, "setup_hook_logging", lambda name: MagicMock())
     monkeypatch.setattr(hook, "get_project_root", lambda: tmp_path)
     monkeypatch.setattr(hook, "is_shimmed_cli", lambda cli, logger=None: False)
+    monkeypatch.setattr(hook, "is_editable_install_of", lambda name, source, logger=None: False)
+    monkeypatch.setattr(hook, "shim_probe_error", lambda cli: None)
     monkeypatch.setattr(hook, "find_ticket_cli_path", lambda logger: Path("/bin/ticket"))
     monkeypatch.setattr(
         hook, "find_ticket_module_path", lambda binary, logger: Path("/installed")
@@ -82,3 +84,23 @@ def test_identical_does_not_query_worktree(stale_cli, monkeypatch):
     assert hook.main() == 0
     stale_cli.assert_not_called()
     assert called == []
+
+
+@pytest.mark.parametrize("own", [True, False])
+def test_editable_install_of_this_project_is_not_reinstalled(stale_cli, monkeypatch, tmp_path, capsys, own):
+    """own=False 只驗證略過條件不成立時會往下走：fixture 固定回傳已安裝模組，才走到重裝。
+    真的 editable 安裝在 site-packages 沒有模組，本 hook 找不到就結束，由 ownership guard 重裝。"""
+    source = tmp_path / ".claude" / "skills" / "ticket" if own else tmp_path / "other"
+    monkeypatch.setattr(hook, "is_editable_install_of", lambda name, path, logger=None: path == source)
+    monkeypatch.setattr(hook, "reinstall_skip_reason", lambda root, logger=None: None)
+    assert hook.main() == 0
+    assert stale_cli.called is (not own)
+    assert ("editable 安裝，不需重裝" in capsys.readouterr().out) is own
+
+
+def test_reinstall_command_is_editable(tmp_path, monkeypatch):
+    (tmp_path / ".claude" / "skills" / "ticket").mkdir(parents=True)
+    run = MagicMock(return_value=MagicMock(returncode=0))
+    monkeypatch.setattr(hook.subprocess, "run", run)
+    assert hook.reinstall_ticket_cli(tmp_path, MagicMock()) is True
+    assert run.call_args[0][0] == ["uv", "tool", "install", "--editable", ".", "--reinstall"]

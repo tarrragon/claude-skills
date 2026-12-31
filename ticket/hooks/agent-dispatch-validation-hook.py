@@ -53,7 +53,8 @@ from lib import (
 from lib.framework_paths import get_categories as _get_framework_categories
 from lib.ticket_id_pattern import SEARCH_LOOKAROUND_RE, SEARCH_WITH_SUFFIX_RE
 from lib.hook_ticket import find_ticket_file, parse_ticket_frontmatter
-from lib.nested_repo_dispatch import resolve_nested_target
+from lib.git_utils import is_protected_branch
+from lib.nested_repo_dispatch import absolute_paths, nested_checkout, resolve_nested_target
 from lib.checkout_identity import (
     is_absolute_path,
     owning_checkout_root,
@@ -520,6 +521,54 @@ def _is_exempt_dispatch_path(norm: str, project_root_str: Optional[str]) -> bool
         return False
 
 
+def _relative_to_other_repo(path: str, rel: str, project_root_str: str) -> str:
+    """nested_checkout 判不出子 repo 時的相對路徑：所屬 checkout 不是根 repo 就以它為基準。
+
+    detached HEAD、submodule、git 執行失敗時 nested_checkout 都回 None；沿用根 repo 的相對路徑會是
+    `sub/src/a.py`，樣式比對不到而放行。
+    """
+    owner = owning_checkout_root(os.path.join(os.path.realpath(path), "x"))
+    root_owner = owning_checkout_root(os.path.join(os.path.realpath(project_root_str), "x"))
+    if owner is None or owner == root_owner or (root_owner and same_repo(owner, root_owner)):
+        return rel
+    return strip_root_prefix(os.path.realpath(path), owner) or ""
+
+
+def _checkout_relative(path: str, rel: str, project_root_str: str) -> str:
+    """根 repo 內的絕對路徑，相對於所屬 checkout 的寫法；不需要計入時回空字串。
+
+    子 repo 的 linked worktree 在非保護分支上時不計入：那是子 repo 派發的合法目標。
+    """
+    nested = nested_checkout(path, project_root_str, logging.getLogger("agent-dispatch-validation"))
+    if nested is None:
+        return _relative_to_other_repo(path, rel, project_root_str)
+    if nested.is_linked and not is_protected_branch(nested.branch):
+        return ""
+    return strip_root_prefix(os.path.realpath(path), os.path.realpath(nested.worktree)) or ""
+
+
+def _has_absolute_product_path(prompt: str) -> bool:
+    """prompt 是否以絕對路徑指到根 repo 或子 repo 的產品碼（與相對路徑套同一個樣式）。"""
+    project_root_str = str(get_project_root().resolve())
+    roots = [r for r in (project_root_str, _main_root_str(project_root_str)) if r]
+    for path in dict.fromkeys(absolute_paths(prompt)):
+        rels = [r for r in (strip_root_prefix(path, root) for root in roots) if r]
+        if not rels or rels[0].startswith(".claude/"):
+            continue
+        if _NON_CLAUDE_PATH_PATTERN.match(_checkout_relative(path, rels[0], project_root_str)):
+            return True
+    return False
+
+
+def _absolute_product_or_block(prompt: str) -> bool:
+    """_has_absolute_product_path 判定失敗時回 True（阻擋側），並寫 stderr。"""
+    try:
+        return _has_absolute_product_path(prompt)
+    except Exception as e:
+        sys.stderr.write(f"[agent-dispatch-validation] 絕對路徑判定失敗，視為含產品碼: {e}\n")
+        return True
+
+
 def _classify_prompt_paths(prompt: str) -> Tuple[bool, bool, bool]:
     """分類 prompt 中的路徑提及。
 
@@ -697,6 +746,14 @@ def _resolve_path_classification(
             o = False
             m = True
 
+    # 絕對路徑的產品碼：放在最後且只把 o 由 False 改成 True，前面各層的擋下判定不受影響。
+    # 票面範圍純 .claude/ 時不計入，與 L3 對相對路徑的處理一致。
+    pure_claude_ticket = ticket_m and not ticket_e and not ticket_o
+    if not o and not pure_claude_ticket and _absolute_product_or_block(prompt):
+        o = True
+        if logger is not None:
+            logger.info("prompt 以絕對路徑指到根 repo 或子 repo 的產品碼，計入非 .claude/ 目標")
+
     return m, e, o
 
 
@@ -710,6 +767,7 @@ BLOCK_MESSAGE_TEMPLATE = """錯誤：代理人 {agent} 的目標含非 .claude/ 
   1. 在 Agent 呼叫中加入 isolation: "worktree" 參數
   2. 唯讀派發（審查或分析、不寫檔）：在 prompt 首行寫 `Dispatch-Mode: readonly` 可豁免
   3. 目標在根 repo 目錄下的子 repo：先在子 repo 以 git worktree add 建非保護分支的 worktree，
+     位置要在根 repo 目錄內（例如 <根 repo>/worktrees/<名稱>），
      再不帶 isolation 派發。子 repo 派發的目標請全部寫成該 worktree 內的絕對路徑
      （相對路徑、~、環境變數與 file:// 寫法會被擋）
 

@@ -21,7 +21,7 @@ How it works:
     2. Locates source code in .claude/skills/ticket/ticket_system/
     3. Computes SHA256 hashes of all .py files in both locations
     4. Compares hash sets and file presence
-    5. If differences: reinstalls via 'uv tool install . --reinstall'
+    5. If differences: reinstalls via 'uv tool install --editable . --reinstall'
     6. If identical: quick pass (< 1 second)
 
 Exit codes:
@@ -49,8 +49,11 @@ from lib.uv_tool_utils import (
     compute_file_hashes as _compute_file_hashes_shared,
     find_installed_module_dir,
     compare_hash_sets,
+    is_editable_install_of,
     is_shimmed_cli,
+    reinstall_command,
     reinstall_skip_reason,
+    shim_probe_error,
     DEFAULT_EXCLUDE_DIRS,
 )
 
@@ -201,7 +204,7 @@ def compare_source_and_installed(
 
 def reinstall_ticket_cli(project_root: Path, logger: logging.Logger) -> bool:
     """
-    Reinstall ticket CLI via 'uv tool install . --reinstall'
+    Reinstall ticket CLI via 'uv tool install --editable . --reinstall'
 
     Args:
         project_root: Project root path
@@ -219,7 +222,7 @@ def reinstall_ticket_cli(project_root: Path, logger: logging.Logger) -> bool:
 
     try:
         result = subprocess.run(
-            ["uv", "tool", "install", ".", "--reinstall"],
+            reinstall_command("ticket"),
             cwd=ticket_manager_dir,
             capture_output=True,
             text=True,
@@ -293,6 +296,12 @@ def main() -> int:
         print("[TicketSync] Warning: ticket CLI not installed", file=sys.stdout)
         return 0
 
+    # editable 安裝直接執行來源目錄的程式碼，沒有副本可比對
+    if is_editable_install_of("ticket-system", source_dir.parent, logger):
+        logger.info("ticket CLI 為本專案的 editable 安裝，不需重裝")
+        print("[TicketSync] ticket CLI 為本專案的 editable 安裝，不需重裝")
+        return 0
+
     # Find installed module
     installed_module = find_ticket_module_path(ticket_binary, logger)
     if not installed_module:
@@ -327,12 +336,12 @@ def main() -> int:
 
     # 只從主 checkout 重裝：linked worktree 或判定失敗時改為提醒，
     # 不以未確認來源的源碼覆蓋全域 CLI。SessionStart 的 stdout 會進入模型 context。
-    skip_reason = reinstall_skip_reason(project_root, logger)
+    skip_reason = shim_probe_error("ticket") or reinstall_skip_reason(project_root, logger)
     if skip_reason is not None:
         print(
             f"[TicketSync] 未自動重裝 ticket CLI：{skip_reason}。"
             "需要對齊時，請在主 checkout 的 .claude/skills/ticket "
-            "執行 uv tool install . --reinstall",
+            f"執行 {' '.join(reinstall_command('ticket'))}",
             file=sys.stdout,
         )
         return 0

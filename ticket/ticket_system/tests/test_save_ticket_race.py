@@ -27,6 +27,8 @@ from typing import Tuple
 
 import pytest
 
+from sync_exclude_manifest import LOCAL_ONLY_PATTERNS, required_gitignore_entries, required_gitignore_entry
+from ticket_lock_gitignore import DEFAULT_TICKET_ROOT_DIR, ticket_lock_required_entry
 from ticket_system.lib import parser, ticket_builder
 from ticket_system.lib.parser import parse_frontmatter
 
@@ -275,52 +277,57 @@ class TestUpdateSourceSpawnedRace:
 # 配置型測試（保留 v1 中仍有效項：.gitignore、signature）
 # ============================================================
 
+def _ignore_checker(repo: Path, entries):
+    """建只含 entries 的暫存 repo，回傳「路徑是否被 git 忽略」的判定函式；不讀宿主與使用者層的忽略設定。"""
+    repo.mkdir()
+    subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+    (repo / ".gitignore").write_text("\n".join(entries) + "\n", encoding="utf-8")
+
+    def ignored(rel: str) -> bool:
+        code = subprocess.run(
+            ["git", "-C", str(repo), "-c", "core.excludesFile=", "check-ignore", "-q", rel], capture_output=True,
+        ).returncode
+        assert code in (0, 1), f"git check-ignore 結束碼 {code}：{rel}"
+        return code == 0
+
+    return ignored
+
+
 class TestConfiguration:
     """配置層 acceptance（A1 / A4）：與 race 行為解耦的契約檢查。"""
 
-    def test_gitignore_contains_lock_pattern(self):
-        """A4: .claude 樹下任意深度的 *.lock 檔皆被 git 忽略（非字面 pattern 比對）。
-
-        .gitignore 以 `.claude/**/*.lock` 涵蓋巢狀鎖檔，斷言行為而非該行文字，
-        允許等價寫法（如改用其他 glob 語法達成相同效果）不觸發假紅燈。
-        """
-        project_root = Path(parser.__file__).resolve().parents[5]
-        candidates = [
-            ".claude/top.lock",
-            ".claude/sub/dir/nested.lock",
-            ".claude/a/b/c/deep.lock",
+    def test_gitignore_contains_lock_pattern(self, tmp_path):
+        """A4: 只照必要條目補齊的 .gitignore，涵蓋框架會產生的每一種鎖檔；受版控的 uv.lock 不受影響。"""
+        entries = sorted(required_gitignore_entries()) + [ticket_lock_required_entry(DEFAULT_TICKET_ROOT_DIR)]
+        ignored = _ignore_checker(tmp_path / "full", entries)
+        named = sorted(name for name in LOCAL_ONLY_PATTERNS if name.endswith(".lock"))
+        assert named, "manifest 沒有任何鎖檔名稱，檢查失去鑑別力"
+        locks = [
+            *(f".claude/{name}" for name in named),
+            *(f".claude/sub/dir/{name}" for name in named),
+            ".claude/logs/merge-gate-periodic.json.lock",
+            "docs/work-logs/v1/v1.0/v1.0.0/tickets/1.0.0-W1-001.md.lock",
         ]
-        for rel_path in candidates:
-            result = subprocess.run(
-                ["git", "check-ignore", "-q", rel_path],
-                cwd=project_root,
-                capture_output=True,
-            )
-            assert result.returncode == 0, (
-                f"{rel_path} not ignored by git (check-ignore exit={result.returncode})"
-            )
+        assert [p for p in locks if not ignored(p)] == []
+        assert not ignored(".claude/hooks/uv.lock")
 
-    def test_gitignore_covers_nested_hook_logs(self):
-        """W9-010: hook-logs/ 目錄在任意深度、.claude 內外皆被 git 忽略。
+        without_ticket_lock = _ignore_checker(tmp_path / "partial", entries[:-1])
+        assert not without_ticket_lock(locks[-1])
 
-        斷言 git check-ignore 實際行為，避免要求 gitignore 字面必須是
-        `**/hook-logs/`——只要無前導斜線的 `hook-logs/` 也能達成任意深度涵蓋。
-        """
-        project_root = Path(parser.__file__).resolve().parents[5]
-        candidates = [
-            "hook-logs/x.log",
+    def test_gitignore_covers_nested_hook_logs(self, tmp_path):
+        """只照必要條目補齊的 .gitignore，涵蓋 .claude 下任意深度的 hook-logs；少了該條即不涵蓋。"""
+        entries = sorted(required_gitignore_entries())
+        nested = [
+            ".claude/hook-logs/x.log",
             ".claude/hooks/hook-logs/x.log",
             ".claude/some/nested/hook-logs/x.log",
         ]
-        for rel_path in candidates:
-            result = subprocess.run(
-                ["git", "check-ignore", "-q", rel_path],
-                cwd=project_root,
-                capture_output=True,
-            )
-            assert result.returncode == 0, (
-                f"{rel_path} not ignored by git (check-ignore exit={result.returncode})"
-            )
+        ignored = _ignore_checker(tmp_path / "full", entries)
+        assert [p for p in nested if not ignored(p)] == []
+
+        dropped = required_gitignore_entry("hook-logs")
+        without = _ignore_checker(tmp_path / "partial", [e for e in entries if e != dropped])
+        assert [p for p in nested if without(p)] == []
 
     def test_save_ticket_signature_unchanged(self):
         """A1: save_ticket signature 不變（修正版 spec 不改 save_ticket）。"""

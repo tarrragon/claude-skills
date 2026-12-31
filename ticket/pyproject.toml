@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ticket-system"
-version = "3.0.0"
+version = "3.0.1"
 description = "Unified Ticket System for Claude Code - 整合 create/track/handoff/resume 四大功能的統一 Ticket 管理系統"
 readme = "SKILL.md"
 requires-python = ">=3.10"
@@ -36,6 +36,9 @@ include = [
 ]
 
 [tool.pytest.ini_options]
+# 通過的案例結束時就刪掉暫存，失敗的保留到下一輪；逐案例複製框架的測試一輪會寫出 1 GB 以上
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = "1"
 # AC4 / TD-E：加入 ticket_system/tests 讓其 149 支測試被 pytest 自動發現
 # （原僅包 tests/，導致 ticket_system/tests 下 track_snapshot / handoff_ready /
 # checkpoint_status 等命令層測試需 CLI 顯式指定路徑才跑）。

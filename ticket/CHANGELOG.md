@@ -2,6 +2,16 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`ticket_system/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 3.0.1（2026-12-31）— 本版變更：
+
+- **Windows 上不再反覆重裝出不能執行的 CLI**：重裝 hook 自行依 `PATH` 找 cwd-resolving shim，在 Windows 認得 shim；uv receipt 的 `directory` 與 `editable` 兩種來源都讀得到，位置取自 `uv tool dir`。ticket、doc、worktree 確實要重裝時帶 `--editable`，其餘 CLI 維持複製安裝；shim 讀不到時只提示不重裝。先前被重裝成不能執行的 `.exe` 不會自動換掉，處理方式見本版〈遷移步驟〉。同一台電腦還有專案停在 4.0.0 時，在那個專案執行 ticket、doc、worktree 仍會把它換回不能執行的版本，所以要先更新該電腦的全部專案。Windows 的條件以替身重現，沒有在 Windows 實機驗證（tarrragon/claude#230）。
+- **派發守衛把絕對路徑的產品碼計入非 `.claude/` 目標**（tarrragon/claude#185）：prompt 另提到 `.claude/` 時，根 repo 或子 repo 主工作樹的產品碼絕對路徑不再放行；擋下訊息寫明子 repo 的 worktree 位置要在根 repo 目錄內。
+  - 名單外代理人（例如 general-purpose、Explore）的 prompt 寫了產品碼絕對路徑時也會被擋，不論有沒有提到 `.claude/`。只讀產品碼時，在 prompt 首行寫 `Dispatch-Mode: readonly`。
+  - 派發內容引用錯誤訊息而含產品碼絕對路徑時也會被擋，與相對寫法現況相同。
+  - 帶純 `.claude/` 範圍的票號時不計入。
+- **框架測試的 pytest 暫存不再累積**：框架測試的暫存在案例通過後即刪除，只留最近一輪失敗的案例。hooks、scripts，以及 ticket、worktree、doc、project-init、skill-sync、version-release 六個 skill 的測試設定都已套用（tarrragon/claude#232）。
+- **gitignore 相關測試不再讀專案的 `.gitignore`**：改在暫存 repo 以 `git check-ignore` 判定必要條目的涵蓋。照 gitignore-check 提示補齊必要條目即可讓這些測試通過（tarrragon/claude#151、tarrragon/claude#181）。
+
 **Version**: 3.0.0（2026-12-30）— 本版變更：
 
 - **取號鎖改為全 repo 一把**：`ticket create` 與 `batch-create` 取號時，所有版本與所有 linked worktree 共用 `<git common dir>/ticket-create-locks/all-versions.ticket-create.lock`；先前每個版本目錄一把。不同版本同時建票會依序等待。

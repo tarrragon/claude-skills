@@ -43,7 +43,7 @@ def test_lock_in_common_dir_when_subprocess_times_out(tmp_path, monkeypatch):
     assert (main / ".git").resolve() in lock.parents
 
 
-def test_degraded_warns_and_ignore_rule_present(tmp_path, monkeypatch, capsys):
+def test_degraded_warns_and_falls_back_to_ticket_dir(tmp_path, monkeypatch, capsys):
     tickets = tmp_path / "docs" / "work-logs" / "v1" / "tickets"
     tickets.mkdir(parents=True)
     monkeypatch.setattr(fl, "get_project_root", lambda: tmp_path)
@@ -51,5 +51,3 @@ def test_degraded_warns_and_ignore_rule_present(tmp_path, monkeypatch, capsys):
     lock = fl._resolve_shared_lock_path(tickets)
     assert lock == tickets / fl.CREATE_LOCK_FILENAME
     assert "[WARNING]" in capsys.readouterr().err
-    root = Path(__file__).resolve().parents[4]
-    assert "docs/**/.ticket-create.lock" in (root / ".gitignore").read_text()
