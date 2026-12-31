@@ -2,6 +2,10 @@
 
 新到舊。版號權威為 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `version`、`doc_system/__init__.py` 的 `__version__`，四處須相等。規則見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
 
+**Version**: 1.28.6（2026-12-31）— 本版變更：
+
+- **框架測試的 pytest 暫存不再累積**：框架測試的暫存在案例通過後即刪除，只留最近一輪失敗的案例。hooks、scripts，以及 ticket、worktree、doc、project-init、skill-sync、version-release 六個 skill 的測試設定都已套用（tarrragon/claude#232）。
+
 **Version**: 1.28.5（2026-12-30）— 本版變更：
 
 - **票號樣式接受新格式**：票號樣式同時接受舊格式與新格式。新格式的形狀是字母開頭、含數字的三碼標籤，接連字號與四碼以上數字（可帶子票後綴）。型別表的相容版本升為 4.0.0，`tracking_schema.json` 的 `id_pattern` 一併更新。以版本或波次分組取值的樣式不變。

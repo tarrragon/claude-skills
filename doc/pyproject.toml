@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "doc-system"
-version = "1.28.5"
+version = "1.28.6"
 description = "需求追蹤文件系統 CLI — 管理 proposals/spec/usecases"
 requires-python = ">=3.12"
 dependencies = ["pyyaml>=6.0"]
@@ -37,6 +37,9 @@ packages = ["doc_system"]
 "templates" = "doc_system/templates"
 
 [tool.pytest.ini_options]
+# 通過的案例結束時就刪掉暫存，失敗的保留到下一輪；逐案例複製框架的測試一輪會寫出 1 GB 以上
+tmp_path_retention_policy = "failed"
+tmp_path_retention_count = "1"
 testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]
