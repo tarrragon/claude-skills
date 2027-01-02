@@ -2,6 +2,14 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.34.3（2027-01-02）— 本版變更：
+
+- **行為變更檢查點補五項放行前查核**：`references/behavior-change-checkpoints.md` 的〈使用端與使用者類型〉加兩列：改 CLI 時找以子行程呼叫它的地方，刪除 hook 檔或撤除註冊時比對舊版設定。新增〈放行前的三個補查〉：新寫出的內容會公開到哪裡、自動併入設定會不會擴大權限、變更片段逐句對照已知限制。五項都由主控人工查，沒有程式強制。
+- **看板的用戶待辦改為清單加分欄**：一項一列，預設只展開第一項與停下來等用戶的 session；展開後標籤固定寬度，在哪裡、命令、回覆、時機、做完、說明、來源分開呈現。待辦行新增選填欄位 `選項：`（全形分號分開）與 `說明：`。
+  - 收緊：`命令：` 欄只放要輸入的字，且命令內不得出現空白後接欄位名與全形冒號。
+  - 放寬：無。看板的清單列與說明會截斷；`line_status` 的輸出不變。
+- **放寬：實作票不再要求多視角審查**：品質基線規則 2、驗收三項固定檢查與線的交件檢查表改為實作票只要求實作者單人做 Phase 4 評估。不走 TDD 的實作票從此不必執行 /parallel-evaluation，commit 前在 Solution 寫出最小產出即可。parallel-evaluation 仍用於 TDD 流程的 Phase 4a 與 4c、規格、分析結論與規則變更。
+
 **Version**: 1.34.2（2026-12-31）— 本版變更：
 
 - **SessionStart hook 以 UTF-8 解碼子行程輸出**：系統編碼不是 UTF-8 的環境（如 cp950 的 Windows 第一次啟動，`PYTHONUTF8` 尚未生效）原本會解碼失敗。SessionStart 的 hook 與它們載入的 `.claude/lib` 模組現在指定 `encoding="utf-8"`；執行 Python 子行程的四處另傳 `PYTHONIOENCODING` 與 `PYTHONUTF8`。子行程輸出不是有效的 UTF-8 時改為替代字元（`run_git_command` 維持回傳失敗）。以 macOS 的 Big5 語系與替身驗證，沒有在 Windows 實機驗證（tarrragon/claude#235）。
