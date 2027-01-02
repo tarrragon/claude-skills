@@ -98,7 +98,22 @@ def build_schema_dict(project_root: Path | None = None) -> dict:
         "carrier_path_specificity_semantics": CARRIER_PATH_SPECIFICITY_SEMANTICS,
         "non_domain_paths_file": tracking_schema.NON_DOMAIN_PATHS_FILE,
         "non_domain_paths_key": tracking_schema.NON_DOMAIN_PATHS_KEY,
+        "field_domains": _build_field_domains(),
     }
+
+
+def _build_field_domains() -> dict:
+    """有固定值域的欄位：{型別: {欄位: [值, ...]}}。
+
+    status 保留常數內順序（生命週期）；EVT_CATEGORIES 是 frozenset，須排序
+    才能讓每次輸出相同。
+    """
+    domains = {
+        doc_type: {"status": list(statuses)}
+        for doc_type, statuses in tracking_schema.DOC_STATUSES_BY_TYPE.items()
+    }
+    domains["EVT"]["category"] = sorted(tracking_schema.EVT_CATEGORIES)
+    return domains
 
 
 def execute(args: argparse.Namespace) -> None:

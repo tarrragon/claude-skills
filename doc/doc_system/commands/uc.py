@@ -138,16 +138,23 @@ def _fetch_ticket_full(ticket_id: str) -> tuple[str | None, str | None]:
     共用 subprocess 呼叫 + 錯誤分類，供 _resolve_ticket_uc_ids 和
     _get_ticket_acceptance 複用。
     """
+    code_file = Path(__file__).resolve()
+    claude_dir = str(code_file.parents[4])
+    if claude_dir not in sys.path:
+        sys.path.insert(0, claude_dir)
     try:
-        result = subprocess.run(
-            ["ticket", "track", "full", ticket_id],
-            capture_output=True,
-            text=True,
+        # 延遲匯入：doc 被裝成獨立副本時旁邊沒有 .claude/lib，只讓查票失敗
+        from lib.skill_cli import run_skill_cli
+
+        result = run_skill_cli(
+            "ticket",
+            ["track", "full", ticket_id],
+            code_file.parents[5],
             timeout=TICKET_CLI_TIMEOUT_SECONDS,
         )
     except subprocess.TimeoutExpired:
         return None, "timeout"
-    except OSError:
+    except (ImportError, OSError):
         return None, "cli_error"
     if result.returncode != 0:
         return None, "not_found"

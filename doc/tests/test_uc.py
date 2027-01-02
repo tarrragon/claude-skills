@@ -238,6 +238,22 @@ class TestUcContext:
         output = capsys.readouterr().out
         assert "UC-01: 匯入書庫" in output
 
+    def test_ticket_id_resolves_without_ticket_on_path(self, tmp_path, capsys):
+        project_root = _setup_project(tmp_path)
+        args = argparse.Namespace(uc_command="context", target="0.38.1-W1-064")
+
+        def run_without_ticket(cmd, **_kwargs):
+            if cmd[0] != "uv":
+                raise FileNotFoundError(cmd[0])
+            assert "ticket" in cmd
+            return subprocess.CompletedProcess(cmd, 0, stdout="what: UC-01\n", stderr="")
+
+        with patch.object(FileLocator, "get_project_root", return_value=project_root):
+            with patch("subprocess.run", side_effect=run_without_ticket):
+                uc.execute(args)
+
+        assert "UC-01: 匯入書庫" in capsys.readouterr().out
+
     def test_ticket_id_no_uc_reference_exits_1(self, tmp_path, capsys):
         project_root = _setup_project(tmp_path)
         args = argparse.Namespace(uc_command="context", target="0.38.1-W1-999")

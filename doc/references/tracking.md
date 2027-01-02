@@ -80,6 +80,15 @@ proposals:
 - 不改鍵名的理由：改名會影響所有舊 consumer；舊 consumer 照舊寫入的框架版本與新常數落在同一條遞增序列，App 閘門不需修改即可比較。
 - 守衛：鍵值被手改，或改了常數而沒重產時，`test_schema_export.py` 轉紅；型別表變更後忘記升版不在檢查範圍。
 
+### 欄位值域（field_domains）
+
+匯出 JSON 的 `field_domains` 鍵列出有固定值域的欄位，形狀為 `{型別: {欄位: [值, …]}}`，例如 `field_domains.EVT.category`。
+
+- `status`：各型別的可選值，依生命週期順序排列。
+- `category`（EVT）：依字母排序，順序不代表意義。
+- 沒有列出的型別或欄位代表沒有固定值域。
+- 缺 `field_domains` 鍵的舊版 JSON，代表匯出時尚未提供值域，不代表欄位沒有固定值域。
+
 ### 型別層級（layer）與升級判準
 
 `GRAPH_NODE_TYPES`、`GRAPH_EDGE_TYPES` 每個型別以 `layer` 宣告對消費端的穩定性承諾：`established` 表示已被獨立語料交叉驗證、消費端可依賴；`proposed` 表示形狀仍可能變動。`doc validate` 與 `doc create` 不依 layer 分流，layer 只出現在 `doc schema export` 匯出的 JSON。

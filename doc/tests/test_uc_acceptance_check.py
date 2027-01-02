@@ -42,7 +42,7 @@ def _mock_subprocess_for_ticket(acceptance_items):
     output = _make_ticket_output(acceptance_items)
 
     def side_effect(cmd, **kwargs):
-        if cmd[0] == "ticket":
+        if cmd[0] == "uv" and "ticket" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout=output, stderr="")
         raise OSError("unexpected command")
 

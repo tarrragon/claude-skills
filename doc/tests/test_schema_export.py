@@ -417,3 +417,29 @@ def test_exports_id_pattern_flags_ascii():
     """ID 正則以 re.ASCII 強制，匯出 JSON 與磁碟檔都須寫明旗標。"""
     assert build_schema_dict()["id_pattern_flags"] == "ASCII"
     assert _load_schema_json_from_disk()["id_pattern_flags"] == "ASCII"
+
+
+class TestFieldDomains:
+    """field_domains：有固定值域的欄位，形狀為 {型別: {欄位: [值, ...]}}。"""
+
+    def test_disk_json_field_domains_match_constants(self):
+        """status 依常數內順序（生命週期）；EVT category 排序後輸出。"""
+        from doc_system.core import tracking_schema
+
+        expected = {
+            doc_type: {"status": list(statuses)}
+            for doc_type, statuses in tracking_schema.DOC_STATUSES_BY_TYPE.items()
+        }
+        expected["EVT"]["category"] = sorted(tracking_schema.EVT_CATEGORIES)
+
+        assert _load_schema_json_from_disk()["field_domains"] == expected
+
+    def test_added_status_appears_in_export_but_not_on_disk(self, monkeypatch):
+        from doc_system.core import tracking_schema
+
+        statuses = tracking_schema.DOC_STATUSES_BY_TYPE["SPEC"] + ("mutant",)
+        monkeypatch.setitem(tracking_schema.DOC_STATUSES_BY_TYPE, "SPEC", statuses)
+        exported = build_schema_dict()["field_domains"]
+
+        assert exported["SPEC"]["status"] == list(statuses)
+        assert exported != _load_schema_json_from_disk()["field_domains"]

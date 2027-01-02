@@ -2,6 +2,17 @@
 
 新到舊。版號權威為 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `version`、`doc_system/__init__.py` 的 `__version__`，四處須相等。規則見 `.claude/skills/skill-design-guide/references/writing-the-body.md`〈版號規則：合併時才取號〉。
 
+**Version**: 1.29.0（2027-01-02）— 本版變更：
+
+- **框架程式呼叫 ticket 與 doc 不再依賴 PATH 上的指令**（tarrragon/claude#230）：Windows 的指令檔沒有副檔名，Python 程式以裸名呼叫時找不到，或執行到殘留的舊版 `.exe`，相關檢查因此靜默略過。現在一律以 `uv run --project` 執行專案內的 skill。
+  - 改到的地方：worktree 查票、version-release 搬票、紅燈紀錄、派發改寫、身分綁定、排程提示、收尾稽核、實驗器材檢查、派發檢查的 UC 對齊與 UC 摘要、`doc` 讀取票面。
+  - 放寬：PATH 上沒有 `ticket` 也能執行，接手的派發不再因此被擋；linked worktree 沒有 `.claude/` 時改用主 checkout 的 skill。
+  - 收緊：原本被略過的檢查現在會執行。驗收條件引用的 UC 不存在或指紋漂移時，派發檢查不通過；未處置的實驗器材殘留會擋下。
+  - 收緊：PATH 上自行安裝或自訂的 `ticket` 不再被這些地方使用。專案與主 checkout 都沒有 `.claude/skills/ticket` 時視為找不到 CLI，接手的派發會被擋下。
+  - 安裝 CLI 的腳本固定以 LF 寫出指令檔；安裝目錄內有同名 `.exe` 時印警告與移除命令，不自動刪除。
+  - 已在 Windows 10 驗證：一筆隔離派發的改寫、指令檔的換行、同名 `.exe` 的警告。其餘地方以替身驗證。
+- **doc schema export 匯出欄位值域**：輸出新增 `field_domains` 鍵，形狀為 `{型別: {欄位: [值, …]}}`，列出 PROP、SPEC、UC、EVT 的 status 可選值（依生命週期順序）與 EVT 的 category 可選值（tarrragon/claude#99）。型別表相容版本升為 4.1.0。只新增鍵，既有鍵的內容不變，沒有放寬或收緊任何檢查。
+
 **Version**: 1.28.6（2026-12-31）— 本版變更：
 
 - **框架測試的 pytest 暫存不再累積**：框架測試的暫存在案例通過後即刪除，只留最近一輪失敗的案例。hooks、scripts，以及 ticket、worktree、doc、project-init、skill-sync、version-release 六個 skill 的測試設定都已套用（tarrragon/claude#232）。
