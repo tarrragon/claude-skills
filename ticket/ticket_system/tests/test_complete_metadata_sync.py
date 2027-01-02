@@ -260,7 +260,7 @@ def test_track_validate_hint_no_longer_claims_history_auto_set():
 # ---- 214.1.4 Review Status ----
 
 def test_review_status_reviewed_when_phase4_evidence():
-    saved = _complete(_ticket(_body=BODY.format(solution="Phase 4 結論：無需重構")))
+    saved = _complete(_ticket(_body=BODY.format(solution="Phase 4 結論：無需重構\n審查者：linux")))
     assert "**Review Status**: reviewed" in saved["_body"]
 
 

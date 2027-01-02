@@ -75,6 +75,22 @@ class TestCheckAcceptanceUcAlignment:
         assert ok is True
         assert "無 UC 引用" in msg
 
+    def test_runs_without_doc_on_path(self):
+        stdout = self._make_json_output(
+            results=[], summary={"pass": 0, "drift": 0, "missing": 0}
+        )
+
+        def run_without_doc(cmd, **_kwargs):
+            if cmd[0] != "uv":
+                raise FileNotFoundError(cmd[0])
+            assert "doc" in cmd
+            return subprocess.CompletedProcess(cmd, 0, stdout=stdout, stderr="")
+
+        with patch("subprocess.run", side_effect=run_without_doc):
+            ok, msg = check_acceptance_uc_alignment("1.0.0-W1-001")
+        assert ok is True
+        assert "無 UC 引用" in msg
+
     def test_doc_cli_not_available(self):
         with patch("subprocess.run", side_effect=OSError("no doc")):
             ok, msg = check_acceptance_uc_alignment("1.0.0-W1-001")

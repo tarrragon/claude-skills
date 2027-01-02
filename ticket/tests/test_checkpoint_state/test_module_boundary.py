@@ -83,6 +83,8 @@ def test_F2_checkpoint_state_imports_only_allowed_modules():
         "ticket_system.lib.paths",
         "ticket_system.lib.constants",
         "ticket_system.lib.handoff_utils",
+        ".claude_lib_loader",
+        "ticket_system.lib.claude_lib_loader",
     }
 
     seen: list[str] = []

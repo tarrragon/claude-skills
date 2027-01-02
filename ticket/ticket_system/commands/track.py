@@ -136,6 +136,7 @@ from .track_prepared import (
     execute_prepared_status,
     register_prepared_status,
 )
+from .track_agent_usage import execute_agent_usage, register_agent_usage
 from .track_set_coordination import execute_set_coordination
 # 導入 restore 子命令（closed 票唯一合法出邊：closed -> pending 還原路徑）
 from .track_restore import execute_restore
@@ -488,6 +489,7 @@ def _create_version_agnostic_handlers() -> dict:
         "stuck-anas": execute_stuck_anas,
         "stale-list": execute_stale_list,
         "prepared-status": execute_prepared_status,
+        "agent-usage": execute_agent_usage,
         "parallel-check": execute_parallel_check,
         "hook-health": execute_hook_health,
         "hook-liveness": execute_hook_liveness,
@@ -1848,6 +1850,7 @@ def _register_all_subcommands(
     register_stuck_anas(track_subparsers)
     register_stale_list(track_subparsers)
     register_prepared_status(track_subparsers)
+    register_agent_usage(track_subparsers)
     register_td_status(track_subparsers)
     register_hook_health(track_subparsers)
     register_hook_liveness(track_subparsers)

@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 
 from ticket_system.commands import track_dispatch_readiness as rd
 from ticket_system.commands import track_dispatch_validate as vd
+from ticket_system.commands import track_prepared
 from ticket_system.commands.dispatch_precheck import collect_precheck_items
 from ticket_system.commands.track_dispatch_readiness import collect_readiness_items
 from ticket_system.commands.track_dispatch_validate import collect_validate_items
@@ -26,6 +28,7 @@ EXPECTED_IDS = [
     "readiness.acceptance-path-coverage",
     "readiness.write-declaration",
     "readiness.directory-declaration",
+    "readiness.agent-write-tools",
     "validate.context-bundle-present",
     "validate.context-bundle-length",
     "validate.acceptance-min-count",
@@ -68,6 +71,7 @@ def _expected_status(item_id, tmp_path):
         "readiness.acceptance-path-coverage": lambda: rd.check_acceptance_path_coverage(acc, wf)[0],
         "readiness.write-declaration": lambda: rd.check_where_write_declaration(_TICKET, "0.1.0-W1-001")[0],
         "readiness.directory-declaration": lambda: rd.check_directory_declaration(_TICKET, tmp_path)[0],
+        "readiness.agent-write-tools": lambda: rd.check_agent_write_tools(_TICKET, tmp_path)[0],
         "validate.context-bundle-present": lambda: info(vd.check_section_present(body)[0]),
         "validate.context-bundle-length": lambda: info(vd.check_content_length(body)[0]),
         "validate.acceptance-min-count": lambda: info(vd.check_acceptance_count(acc)[0]),
@@ -77,9 +81,32 @@ def _expected_status(item_id, tmp_path):
     return table[item_id]()
 
 
-def test_collect_readiness_items_returns_8(tmp_path):
+def test_collect_readiness_items_count(tmp_path):
     with patch.object(rd, "get_project_root", return_value=tmp_path):
-        assert len(collect_readiness_items(_TICKET, _TICKET["_body"], tmp_path)) == 8
+        assert len(collect_readiness_items(_TICKET, _TICKET["_body"], tmp_path)) == 9
+
+
+def test_agent_write_tools_warn_does_not_block_marking(tmp_path, capsys):
+    """mark-prepared 的前置檢查：檢查 9 為 warn 時不產生未過項，--dry-run 列出該項。"""
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "reader.md").write_text("---\ntools: Read\n---\n", encoding="utf-8")
+    (tmp_path / "a.md").write_text("x")
+    ticket = {
+        "id": "0.1.0-W1-001",
+        "type": "IMP",
+        "where": {"files": ["a.md"]},
+        "who": {"current": "reader"},
+        "acceptance": ["[ ] a"],
+    }
+    record = SimpleNamespace(exemptions={})
+    with patch.object(track_prepared, "get_ticket_state_root", return_value=tmp_path), patch.object(
+        vd.subprocess, "run", side_effect=OSError("no doc")
+    ):
+        assert track_prepared._apply_precheck(ticket, record, [], show_items=False) == []
+        assert capsys.readouterr().out == ""
+        assert track_prepared._apply_precheck(ticket, record, [], show_items=True) == []
+    assert "[warn] readiness.agent-write-tools" in capsys.readouterr().out
 
 
 def test_collect_validate_items_returns_5(tmp_path):

@@ -134,7 +134,7 @@ def mock_ticket_query(monkeypatch):
     """工廠 fixture：回傳 setter(ids=[...]) 或 setter(raises=exc) 控制 ticket CLI 行為。
 
     實作：patch `ticket_system.lib.checkpoint_state` 中的 subprocess.run。
-    只攔截 ticket CLI（argv[0] == "ticket"），其他 subprocess 呼叫透傳。
+    只攔截 ticket CLI（uv 命令列中含 "ticket"），其他 subprocess 呼叫透傳。
     """
 
     import ticket_system.lib.checkpoint_state as mod
@@ -143,7 +143,7 @@ def mock_ticket_query(monkeypatch):
     state: Dict[str, Any] = {"ids": [], "raises": None}
 
     def fake_run(cmd, *args, **kwargs):
-        if isinstance(cmd, (list, tuple)) and len(cmd) > 0 and cmd[0] == "ticket":
+        if isinstance(cmd, (list, tuple)) and list(cmd[:1]) == ["uv"] and "ticket" in cmd:
             if state["raises"] is not None:
                 raise state["raises"]
             # 模擬 ticket CLI 回傳 JSON list-of-dict

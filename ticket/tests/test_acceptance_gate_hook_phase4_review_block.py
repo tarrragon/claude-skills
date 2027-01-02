@@ -78,7 +78,7 @@ def test_blank_reason_exemption_still_blocks(tmp_path):
 
 
 def test_evidence_present_does_not_block(tmp_path):
-    _, result = _check(tmp_path, "### 並行評估\n結論：通過")
+    _, result = _check(tmp_path, "### Phase 4 評估\n重構需要：否")
     assert result.should_block is False
 
 

@@ -46,8 +46,9 @@ import subprocess
 from typing import List, Optional, Tuple
 
 from ticket_system.lib.checkbox_utils import strip_checkbox_prefix
+from ticket_system.lib.claude_lib_loader import load_claude_lib
 from ticket_system.lib.dispatch_common import PrecheckItem, exit_code_for, load_and_unpack
-from ticket_system.lib.paths import get_project_root
+from ticket_system.lib.paths import get_cli_code_root, get_project_root
 from ticket_system.lib.section_locator import SectionMatch, find_section
 from ticket_system.lib.ticket_builder import DEFAULT_ACCEPTANCE_CRITERIA
 
@@ -162,15 +163,19 @@ def check_acceptance_uc_alignment(
     透過 subprocess 呼叫 ``doc uc acceptance-check --json``，fail-open：
     doc CLI 不可用或執行失敗時回傳 (True, info)，不阻擋派發。
     """
+    unavailable = "doc CLI 不可用，UC 對齊檢查已略過"
+    skill_cli = load_claude_lib("skill_cli")
+    if skill_cli is None:
+        return True, unavailable
     try:
-        result = subprocess.run(
-            ["doc", "uc", "acceptance-check", ticket_id, "--json"],
-            capture_output=True,
-            text=True,
+        result = skill_cli.run_skill_cli(
+            "doc",
+            ["uc", "acceptance-check", ticket_id, "--json"],
+            get_cli_code_root(),
             timeout=_DOC_CLI_TIMEOUT_SECONDS,
         )
     except (subprocess.TimeoutExpired, OSError):
-        return True, "doc CLI 不可用，UC 對齊檢查已略過"
+        return True, unavailable
 
     if result.returncode == 2:
         return True, f"UC 對齊檢查 IO 錯誤，已略過: {result.stderr.strip()}"

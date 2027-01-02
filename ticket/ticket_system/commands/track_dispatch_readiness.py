@@ -57,7 +57,7 @@ exit code 語意（PM 保留覆核空間，未命中不代表無矛盾，關鍵�
 Exit code 語意（與 dispatch-check / dispatch-validate 不共享）：
 
 - 0 = 全通過
-- 1 = 軟性警告（任一項閾值超限，或檢查 4、5、6 命中；info 不影響）
+- 1 = 軟性警告（任一項閾值超限，或檢查 4、5、6、9 命中；info 不影響）
 - 2 = 確定性失敗，只在三種輸入出現：IMP 票沒有寫入宣告（檢查 7）、寫入集含
   目錄級宣告（檢查 8，dispatch 對同一輸入硬擋）、票不存在或無法解析
 
@@ -76,6 +76,7 @@ import fnmatch
 import re
 import subprocess
 import sys
+from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
 from ticket_system.lib.dispatch_common import PrecheckItem, exit_code_for, load_and_unpack
@@ -85,6 +86,7 @@ from ticket_system.lib.file_conflict import (
     where_files as _where_files,
     write_files,
 )
+from ticket_system.lib.parser import YAMLParseError, parse_frontmatter
 from ticket_system.lib.paths import get_project_root
 from ticket_system.lib.section_locator import find_section
 
@@ -629,10 +631,63 @@ def _format_result(label: str, status: str, msg: str) -> str:
     return f"  {_STATUS_TAG.get(status, '[?]')} {label}: {msg}"
 
 
+_WRITE_TOOLS = frozenset({"Edit", "Write", "MultiEdit", "*"})
+
+
+def _load_agent_frontmatter(path) -> dict:
+    """讀代理人定義的 frontmatter；讀不到或無法解析時拋例外。"""
+    frontmatter, _ = parse_frontmatter(path.read_text(encoding="utf-8"))
+    # parse_frontmatter 對缺少或未閉合的 frontmatter 回空字典，不拋例外
+    if not frontmatter or not isinstance(frontmatter, dict):
+        raise YAMLParseError("沒有可解析的 frontmatter")
+    return frontmatter
+
+
+def check_agent_write_tools(
+    ticket: dict, project_root, agent_name: Optional[str] = None
+) -> Tuple[str, str]:
+    """檢查 9：票要寫檔而代理人定義的 tools 欄沒有寫檔工具時警告。
+
+    agent_name 未給時取 who.current。無法判定（沒有定義檔、無法解析）一律通過。
+
+    Returns:
+        (status, msg) — status ∈ {"pass", "warn"}
+    """
+    files = write_files(ticket)
+    if not files:
+        return "pass", "沒有寫入檔"
+    who = ticket.get("who")
+    agent = agent_name or (who.get("current") if isinstance(who, dict) else who)
+    if not agent:
+        return "pass", "未指定代理人"
+    path = Path(project_root) / ".claude" / "agents" / f"{agent}.md"
+    if not path.exists():
+        return "pass", f"{agent} 沒有定義檔，未檢查"
+    try:
+        tools = _load_agent_frontmatter(path).get("tools")
+    except (OSError, UnicodeDecodeError, YAMLParseError) as exc:
+        sys.stderr.write(f"[WARNING] 無法解析 {path}：{type(exc).__name__}\n")
+        return "pass", f"{agent} 的定義檔無法解析，未檢查"
+    if tools is None:
+        return "pass", f"{agent} 沒有 tools 欄（繼承全部工具）"
+    names = tools if isinstance(tools, list) else str(tools).split(",")
+    if _WRITE_TOOLS.intersection(str(name).strip() for name in names):
+        return "pass", f"{agent} 有寫檔工具"
+    return "warn", (
+        f"{agent} 的工具清單沒有 Edit 或 Write，改不了 where.files 的 {len(files)} 個檔；"
+        f"改派有寫檔工具的代理人（ticket track set-who {ticket.get('id')} --current <代理人>），"
+        "只讀的檔標 ::read"
+    )
+
+
 def collect_readiness_items(
-    ticket: dict, body: str, project_root, ticket_id: Optional[str] = None
+    ticket: dict,
+    body: str,
+    project_root,
+    ticket_id: Optional[str] = None,
+    agent_name: Optional[str] = None,
 ) -> List[PrecheckItem]:
-    """彙整 8 項就緒度檢查為結構化清單（純函式：不印出、不改票）。"""
+    """彙整就緒度檢查為結構化清單（純函式：不印出、不改票）。"""
     ticket = ticket or {}
     ticket_id = ticket_id or ticket.get("id")
     where_files = _where_files(ticket)
@@ -652,6 +707,7 @@ def collect_readiness_items(
     )
     r7_status, r7_msg = check_where_write_declaration(ticket, ticket_id)
     r8_status, r8_items, r8_msg = check_directory_declaration(ticket, project_root)
+    r9_status, r9_msg = check_agent_write_tools(ticket, project_root, agent_name)
     return [
         PrecheckItem("readiness.acceptance-count", r1_status, "閾值 1 功能職責數（acceptance 近似）", r1_msg, []),
         PrecheckItem("readiness.file-count", r2_status, "閾值 2 修改檔案數（寫入集）", r2_msg, []),
@@ -661,6 +717,7 @@ def collect_readiness_items(
         PrecheckItem("readiness.acceptance-path-coverage", r6_status, "檢查 6 acceptance 提及路徑涵蓋性（啟發式）", r6_msg, list(r6_items)),
         PrecheckItem("readiness.write-declaration", r7_status, "檢查 7 where.files 寫入宣告（強制）", r7_msg, []),
         PrecheckItem("readiness.directory-declaration", r8_status, "檢查 8 目錄級寫入宣告（強制）", r8_msg, list(r8_items)),
+        PrecheckItem("readiness.agent-write-tools", r9_status, "檢查 9 代理人寫檔工具", r9_msg, []),
     ]
 
 

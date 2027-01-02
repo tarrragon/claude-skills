@@ -67,7 +67,7 @@
 | `track-command.md`〈track runqueue〉`--groups` 安全性條件 2 | ANA 預設 `read` 不建衝突邊（約 19.3%／57 個 ANA 宣告樣本中 11 個為假陰性，已知取捨，非本次修復範圍） |
 | `track-command.md`〈track conflicts 子命令〉判定規則第 4 項 | 與 pm-registry 交叉比對時僅採 `write` 集合 |
 | `track-command.md`〈track onboard 子命令〉髒檔歸屬設計 | 髒檔命中依最長匹配前綴特異度歸屬；泛目錄宣告（路徑段數 <= 2）無鑑別力 |
-| `track-command.md`〈track dispatch-readiness 子命令〉閾值 2／檢查 4 至 8 | 閾值 2（檔案數）與檢查 4（測試路徑）、7（寫入宣告）、8（目錄級宣告）讀寫入集，`::read` 不計；檢查 5（路徑存在性）、6（acceptance 路徑涵蓋）讀全部條目 |
+| `track-command.md`〈track dispatch-readiness 子命令〉閾值 2／檢查 4 至 9 | 閾值 2（檔案數）與檢查 4（測試路徑）、7（寫入宣告）、8（目錄級宣告）、9（代理人寫檔工具）讀寫入集，`::read` 不計；檢查 5（路徑存在性）、6（acceptance 路徑涵蓋）讀全部條目 |
 | `create-command.md`〈多值參數格式〉`--where` | `--where` CLI 參數僅支援逗號分隔多值語法；後綴標記語法不在 CLI 建立階段輸入範圍內，須於建票後以 `set-where` 附加（直接 Edit frontmatter 會被 ticket-file-access-guard 擋下） |
 
 原始碼權威：`ticket_system/lib/file_conflict.py`（`parse_file_intent` / `_default_intent` / `is_directory_declaration`）、`ticket_system/commands/track_dispatch.py`（`_directory_declaration_block_message`）。
@@ -300,17 +300,19 @@ Q1: 上游 ticket 的結論「要求」此 ticket 落地嗎？
 
 ## prepared_commit 與 prepared_fingerprint 欄位語意
 
-非六欄位範疇。兩個鍵記錄實作票在哪個 commit 核對過、核對了什麼內容，供讀取時計算備妥狀態。
+非六欄位範疇。這些鍵記錄實作票在哪個 commit 核對過、核對了什麼內容，供讀取時計算備妥狀態。
 
 | 鍵 | 值 |
 |----|----|
 | `prepared_commit` | 核對時的基準 commit，40 位十六進位 |
 | `prepared_fingerprint` | `<票面段>.<紀錄段>`，各為 SHA-256 十六進位的前 16 位 |
+| `prepared_analysis` | 標記時 Problem Analysis 內人寫內容的 SHA-256 十六進位前 16 位；之後不同即過期（Problem Analysis 在核對後有新內容） |
 
-- **寫入者**：只由 `ticket track mark-prepared` 寫入與移除（`--clear`），不手改。未標記過的票沒有這兩個鍵，不是空值。沒有 `prepared_commit` 判為無狀態；有這個鍵但值無效，或缺 `prepared_fingerprint`，判為格式錯誤。
+- **寫入者**：只由 `ticket track mark-prepared` 寫入與移除（`--clear`），不手改。未標記過的票沒有這些鍵，不是空值。沒有 `prepared_commit` 判為無狀態；有這個鍵但值無效，或缺 `prepared_fingerprint`，判為格式錯誤。
 - **形狀**：皆為平鋪的純量，不放進巢狀結構，逐行讀 frontmatter 的程式也讀得到。
 - **票面段的輸入**：`what`、`where.files`（不計順序）、`how.strategy`、`acceptance`（不計勾選狀態）。
 - **紀錄段的輸入**：〈備妥核對〉子節的紀錄內容，不含基準、核對者、時間三行。
+- **`prepared_analysis` 的輸入**：Problem Analysis 章節去掉 CLI 自動寫入的子節、HTML 註解、空行與只有 `---` 的行，各行去頭尾空白。沒有這個鍵的舊標記不比對，也不判為格式錯誤。
 - **狀態不儲存**：備妥、有變動、過期等狀態由 `ticket_system/lib/prepared_state.py` 的 `evaluate_prepared_state` 在讀取時計算。主線一前進，狀態就可能改變，存進票面的值會立刻落後。代號與條件見 `track-command-dispatch.md`〈track prepared-status 子命令〉。
 
 與兩個既有概念的區別：

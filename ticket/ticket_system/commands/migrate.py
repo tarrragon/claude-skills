@@ -176,10 +176,15 @@ def _collect_subtree(source_id: str) -> List[tuple]:
 
     completed／closed 的子孫留在原版本（歷史紀錄穩定），不屬成員；其祖先鏈上
     有被留下者的子孫也一併留下（搬走會失去父票）。
+
+    子孫以檔名認定（與 _locate_ticket、_duplicate_file_errors 一致）：檔名不以 `source.`
+    開頭的檔案不解析，即使其 frontmatter id 帶此前綴也不搬。
     """
     prefix = source_id + "."
     found = {}
     for path in _iter_all_ticket_files():
+        if not path.stem.startswith(prefix):
+            continue
         ticket = _load_ticket_from_path(path)
         tid = (ticket or {}).get("id") or extract_core_ticket_id(path.stem)
         if ticket and tid.startswith(prefix):

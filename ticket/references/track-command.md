@@ -94,6 +94,7 @@
 | `dispatch-readiness` | 派發前認知負擔閾值與綜合就緒度檢查 | 〈track dispatch-readiness 子命令〉 |
 | `mark-prepared` | 驗證核對紀錄（含必填的行為關鍵字行）並標記實作票備妥，或清除標記 | `track-command-dispatch.md`〈track mark-prepared 子命令〉 |
 | `prepared-status` | 列出 pending 實作票的備妥狀態（唯讀） | `track-command-dispatch.md`〈track prepared-status 子命令〉 |
+| `agent-usage` | 列出本 session 子代理人目前的 context 用量與可否續用（唯讀） | --help |
 | `depth` | 查詢嵌套深度與 `can_descend` 判定 | 〈track deps / depth 子命令〉 |
 | `sessions` | 列出同專案 pm-registry session 清單 | 〈track sessions 子命令〉 |
 | `activity` | 機械推導每張 in_progress 票的最後活動時間 | 〈track activity 子命令〉 |

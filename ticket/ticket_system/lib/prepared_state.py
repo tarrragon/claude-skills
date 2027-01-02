@@ -16,6 +16,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Dict, List, Optional
 
 from ticket_system.constants import STATUS_PENDING
+from ticket_system.lib.analysis_section import _strip_cli_generated
 from ticket_system.lib.file_conflict import write_files
 from ticket_system.lib.file_contention import is_aggregate_file
 from ticket_system.lib.managed_subsections import PREPARED_SECTION_HEADING, find_h3_subsection
@@ -23,6 +24,7 @@ from ticket_system.lib.parser import YAMLParseError
 from ticket_system.lib.prepared_record import (
     PreparedRecord,
     _content_at,
+    _digest,
     _file_exists_at,
     _git,
     compute_fingerprint,
@@ -47,10 +49,12 @@ OUTDATED_FINGERPRINT = "fingerprint"
 OUTDATED_ANCHOR = "anchor"
 OUTDATED_NEW_PATH_EXISTS = "new_path_exists"
 OUTDATED_DEPENDENCY = "dependency"
+OUTDATED_ANALYSIS = "analysis"
 
 # 過期原因的對外說明；清單命令與派發提示都取這裡，不各自重寫
 OUTDATED_REASON_TEXT = {
     OUTDATED_FINGERPRINT: "票面在核對後被修改",
+    OUTDATED_ANALYSIS: "Problem Analysis 在核對後有新內容",
     OUTDATED_ANCHOR: "錨點消失",
     OUTDATED_NEW_PATH_EXISTS: "宣告新建的路徑已存在",
     OUTDATED_DEPENDENCY: "依賴在核對後完成",
@@ -60,6 +64,7 @@ OUTDATED_REASON_TEXT = {
 RECORD_META_PREFIXES = ("基準：", "核對者：", "時間：")
 
 _COMMIT_RE = re.compile(r"[0-9a-fA-F]{40}")
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
 
 TicketResolver = Callable[[str], Optional[Dict[str, Any]]]
 
@@ -129,6 +134,20 @@ def extract_record_text(body: str) -> Optional[str]:
     return "\n".join(line for line in lines if not line.strip().startswith(RECORD_META_PREFIXES))
 
 
+def analysis_digest(body: str) -> str:
+    """Problem Analysis 內人寫內容的雜湊；CLI 子節、HTML 註解與排版行不計。"""
+    content = _strip_cli_generated(find_section(body, "Problem Analysis").content)
+    lines = (line.strip() for line in _HTML_COMMENT_RE.sub("", content).splitlines())
+    return _digest([line for line in lines if line not in ("", "---")])
+
+
+def _analysis_changed(ticket: Dict[str, Any]) -> bool:
+    """沒有 prepared_analysis 的舊標記不比對。"""
+    if "prepared_analysis" not in ticket:
+        return False
+    return analysis_digest(ticket.get("_body") or "") != ticket["prepared_analysis"]
+
+
 def _evaluate_against_head(
     ticket: Dict[str, Any],
     record: PreparedRecord,
@@ -144,6 +163,8 @@ def _evaluate_against_head(
 
     if compute_fingerprint(ticket, record_text) != ticket["prepared_fingerprint"]:
         outdated = OUTDATED_FINGERPRINT
+    elif _analysis_changed(ticket):
+        outdated = OUTDATED_ANALYSIS
     elif _anchor_missing(record, repo_root):
         outdated = OUTDATED_ANCHOR
     elif any(_file_exists_at(repo_root, "HEAD", path) for path in record.new_paths):

@@ -144,6 +144,7 @@ def test_mark_writes_keys_and_section_in_one_commit(env, capsys):
     ticket = env.ticket()
     assert ticket["prepared_commit"] == base
     assert ticket["prepared_fingerprint"]
+    assert ticket["prepared_analysis"]
     assert env.section_count() == 1
     assert "核對者：reviewer" in ticket["_body"]
     assert f"基準：{base}" in ticket["_body"]
@@ -226,6 +227,56 @@ def test_auto_commit_failure_exits_75(env, monkeypatch, args):
 def test_runs_from_subdirectory(env, monkeypatch):
     monkeypatch.chdir(env.repo / "lib")
     assert env.mark() == 0
+
+
+# ---------------------------------------------------------------------------
+# 標記後 Problem Analysis 的變動
+# ---------------------------------------------------------------------------
+
+
+def _edit_body(env, old, new):
+    ticket = env.ticket()
+    body = ticket.pop("_body")
+    assert body.count(old) == 1
+    env.write_ticket(body=body.replace(old, new), **ticket)
+
+
+def _state(env):
+    state = evaluate_prepared_state(env.ticket(), env.repo)
+    return state.code, state.reason
+
+
+def test_human_content_added_after_mark_is_outdated_until_remarked(env):
+    assert env.mark() == 0
+    _edit_body(env, "人寫的分析", "人寫的分析\n\n裁定：改用另一種做法")
+    assert _state(env) == ("outdated", "analysis")
+    assert env.mark() == 0
+    assert _state(env) == ("ok", "")
+
+
+@pytest.mark.parametrize("heading", ["派發日誌", "Commit 規範", "結案前提", "契約變更紀錄", "查重紀錄"])
+def test_cli_generated_subsection_changes_stay_ok(env, heading):
+    assert env.mark() == 0
+    if heading == "派發日誌":
+        _edit_body(env, "- 一筆派發", "- 一筆派發\n- 第二筆派發")
+    else:
+        _edit_body(env, "\n---\n\n## Solution", f"\n### {heading}\n\nCLI 寫入\n\n---\n\n## Solution")
+    assert _state(env) == ("ok", "")
+
+
+def test_layout_only_changes_stay_ok(env):
+    assert env.mark() == 0
+    _edit_body(env, "人寫的分析", "<!-- 註解\n跨行 -->\n\n---\n\n  人寫的分析  \n")
+    assert _state(env) == ("ok", "")
+
+
+def test_mark_without_analysis_key_ignores_new_content(env):
+    assert env.mark() == 0
+    ticket = env.ticket()
+    ticket.pop("prepared_analysis", None)
+    body = ticket.pop("_body").replace("人寫的分析", "人寫的分析\n\n新裁定")
+    env.write_ticket(body=body, **ticket)
+    assert _state(env) == ("ok", "")
 
 
 # ---------------------------------------------------------------------------
@@ -469,7 +520,7 @@ def test_clear_removes_keys_and_section(env, body):
     marked_head = env.head()
     assert env.run("--clear") == 0
     ticket = env.ticket()
-    assert not {"prepared_commit", "prepared_fingerprint"} & set(ticket)
+    assert not {"prepared_commit", "prepared_fingerprint", "prepared_analysis"} & set(ticket)
     assert env.section_count() == 0
     assert ticket["_body"].strip() == original["_body"].strip()
     assert _git(env.repo, "rev-list", "--count", f"{marked_head}..HEAD") == "1"

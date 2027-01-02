@@ -58,8 +58,8 @@ def test_doc_type_silent(capsys):
 
 
 SELF_ONLY = "審查者只有執行者本人"
-IMP_SELF_REVIEW = "## Solution\n\nPhase 4 評估完成\n審查者：thyme-python-developer（自審）\n"
-IMP_PEER_REVIEW = "## Solution\n\nPhase 4 評估完成\n審查者：linux\n"
+IMP_SELF_REVIEW = "## Solution\n\nPhase 4 評估完成\n重構需要：否\n審查者：thyme-python-developer（自審）\n"
+IMP_PEER_REVIEW = "## Solution\n\nPhase 4 評估完成\n重構需要：否\n審查者：linux\n"
 WHO = {"current": "thyme-python-developer", "history": {}}
 
 

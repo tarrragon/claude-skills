@@ -34,6 +34,26 @@ def test_gate_and_complete_agree(body):
         check_phase4_review_evidence(body, "IMP", logging.getLogger("t")) is None
     )
     status = _judge_review_status({"type": "IMP", "_body": body})
-    assert has_phase4_review_evidence(body) == (status == "reviewed")
+    assert has_phase4_review_evidence(body) == (status == "n/a")
     if "## Solution" in body:
-        assert gate_passes == (status == "reviewed")
+        assert gate_passes == (status == "n/a")
+
+
+_EVALUATED = "## Solution\n\n重構需要：否\n"
+_EXEMPT = "Phase 4 審查豁免：純文件或設定：僅改註解\n"
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (_EVALUATED + "審查者：linux\n", "reviewed"),
+        (_EVALUATED, "n/a"),
+        (_EVALUATED + _EXEMPT, "n/a"),
+        (_EVALUATED + "審查者：thyme-python-developer（自審）\n", "n/a"),
+        ("## Solution\n\n審查者：linux\n" + _EXEMPT, None),
+    ],
+    ids=["other_reviewer", "evaluation_only", "exempt_no_reviewer", "self_only", "no_evaluation"],
+)
+def test_review_status_by_reviewer(body, expected):
+    who = {"current": "thyme-python-developer", "history": {}}
+    assert _judge_review_status({"type": "IMP", "who": who, "_body": body}) == expected

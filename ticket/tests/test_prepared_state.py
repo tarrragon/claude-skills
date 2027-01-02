@@ -1,4 +1,4 @@
-"""備妥狀態判定函式的測試：7 個狀態代號、4 個過期原因、兩層與排除規則。
+"""備妥狀態判定函式的測試：7 個狀態代號、各過期原因、兩層與排除規則。
 
 fixture 在 tmp_path 內 git init；基準之後的變動由各案例自行提交，所以 repo
 不跨測試共用。票面子節與指紋由 prepared_record 產生，不手寫雜湊。
@@ -337,8 +337,19 @@ def test_first_matching_reason_wins(repo):
     assert reason() == "dependency"
 
 
+def test_analysis_is_judged_after_fingerprint_and_before_anchor(repo):
+    base = _head(repo)
+    _commit(repo, {"lib/a.py": "gone\n"})
+
+    def reason(**overrides):
+        return _evaluate(_ticket(base, prepared_analysis="0" * 16, **overrides), repo).reason
+
+    assert reason(what="改過的目標") == "fingerprint"
+    assert reason() == "analysis"
+
+
 def test_outdated_reason_text_covers_every_reason():
-    assert set(OUTDATED_REASON_TEXT) == {"fingerprint", "anchor", "new_path_exists", "dependency"}
+    assert set(OUTDATED_REASON_TEXT) == {"fingerprint", "analysis", "anchor", "new_path_exists", "dependency"}
     assert all(isinstance(text, str) and text for text in OUTDATED_REASON_TEXT.values())
 
 

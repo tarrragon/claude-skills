@@ -39,7 +39,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, NamedTuple, Optional, Tuple, TypeVar
 
-from .paths import get_project_root, get_ticket_state_root
+from .claude_lib_loader import load_claude_lib
+from .paths import get_cli_code_root, get_project_root, get_ticket_state_root
 from .constants import TERMINAL_STATUSES
 
 
@@ -359,7 +360,7 @@ def _run_subprocess(
 ) -> "subprocess.CompletedProcess[str]":
     """統一 subprocess.run 呼叫形狀（capture_output / text / check=True）。
 
-    抽出目的：三處呼叫（git status / ticket query / git worktree）共用同一形狀，
+    抽出目的：兩處呼叫（git status / git worktree）共用同一形狀，
     集中於此避免重複。參數語意與 subprocess.run 一致。
 
     Raises:
@@ -473,16 +474,22 @@ def _query_in_progress_tickets(
     Raises:
         subprocess.CalledProcessError: ticket CLI 非零退出。
         subprocess.TimeoutExpired: 超時。
-        FileNotFoundError: ticket 命令不存在。
+        FileNotFoundError: 找不到 skill_cli、ticket skill 目錄或 uv。
         json.JSONDecodeError: 輸出非合法 JSON。
     """
 
     root = project_root or get_project_root()
-    result = _run_subprocess(
-        ["ticket", "track", "query", "--status", "in_progress", "--format", "json"],
-        root,
-        _TICKET_CMD_TIMEOUT,
+    skill_cli = load_claude_lib("skill_cli")
+    if skill_cli is None:
+        raise FileNotFoundError("找不到 .claude/lib/skill_cli.py")
+    result = skill_cli.run_skill_cli(
+        "ticket",
+        ["track", "query", "--status", "in_progress", "--format", "json"],
+        get_cli_code_root(),
+        cwd=root,
+        timeout=_TICKET_CMD_TIMEOUT,
     )
+    result.check_returncode()
     out = result.stdout.strip()
     if not out:
         return []

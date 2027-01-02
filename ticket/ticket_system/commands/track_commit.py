@@ -118,6 +118,9 @@ def classify_failure(failure_kind: Optional[str]) -> str:
 def _resolve_repo_root(worktree: Optional[str]) -> Optional[str]:
     """解析本次提交操作的 repo root。
 
+    ``--worktree`` 的歸屬以票所在 repo（``get_ticket_state_root()``）判定：
+    票在巢狀子 repo 時，可從根 repo 提交子 repo 的 linked worktree。
+
     ``--worktree`` 未指定時沿用既有行為（``resolve_project_cwd()``，即
     process cwd 所屬 repo；agent 慣例於主 repo cwd 執行 ticket CLI，故此
     路徑恆解析為主 repo）。``--worktree`` 指定時改以該路徑對應的 git
@@ -130,7 +133,8 @@ def _resolve_repo_root(worktree: Optional[str]) -> Optional[str]:
         repo root 絕對路徑；``--worktree`` 指定但非合法 git 目錄時回傳
         None（呼叫端應視為錯誤並拒絕提交）。
     """
-    return resolve_repo_root(worktree, resolve_project_cwd())
+    main_root = str(get_ticket_state_root()) if worktree else resolve_project_cwd()
+    return resolve_repo_root(worktree, main_root)
 
 
 def _own_ticket_md(version: str, ticket_id: str, repo_root: str) -> str:
@@ -718,7 +722,8 @@ def execute_commit_files(args: argparse.Namespace) -> int:
     if message is None:
         return 1
     worktree = getattr(args, "worktree", None)
-    repo_root = _resolve_repo_root(worktree)
+    # 沒有票，歸屬仍以 cwd 所屬 repo 判定
+    repo_root = resolve_repo_root(worktree, resolve_project_cwd())
     if repo_root is None:
         _print_invalid_worktree(worktree)
         return 1

@@ -17,6 +17,7 @@ Linux kernel ELF loader 類比：自動載入依賴 context，降低 PM 手填�
 from __future__ import annotations
 
 import json
+import posixpath
 import re
 import subprocess
 import sys
@@ -38,12 +39,22 @@ from ..constants import (
     CONTEXT_BUNDLE_UC_INJECTION_MODE_MANUAL,
     CONTEXT_BUNDLE_UC_INJECTION_MODE_OFF,
     STATUS_CLOSED,
+    STATUS_BLOCKED,
     STATUS_COMPLETED,
+    STATUS_IN_PROGRESS,
+    STATUS_PENDING,
 )
+from .claude_lib_loader import load_claude_lib
 from .field_validators import missing_where_paths
+from .file_conflict import parse_file_intent, write_files
 from .file_lock import file_lock
 from .parser import load_ticket, save_ticket
-from .paths import get_project_root, get_ticket_path
+from .paths import (
+    get_cli_code_root,
+    get_project_root,
+    get_ticket_path,
+    get_ticket_state_root,
+)
 from .relatedto_index import get_symmetric_related_to
 from .ticket_validator import extract_version_from_ticket_id
 
@@ -76,9 +87,15 @@ MAX_TOTAL_CHARS: int = CONTEXT_BUNDLE_MAX_TOTAL_CHARS
 MAX_ITEMS_PER_FIELD: int = CONTEXT_BUNDLE_MAX_ITEMS_PER_FIELD
 TRUNCATE_INDICATOR: str = "... (truncated, see source ticket)"
 
-# where.files 快照失效標示：render 時對路徑做存在性檢查，不存在者附加此標示
-# （不移除原路徑字面，保留「來源票當時動過此檔」的可追溯性）。
-MISSING_PATH_MARKER: str = "  [路徑已不存在]"
+# where.files 快照標示：render 時工作目錄與主 checkout 的 HEAD 都沒有的路徑
+# 附加標示（不移除原路徑字面，保留「來源票宣告過此檔」的可追溯性）。
+# 標示只陳述擷取當下的觀察，不推論檔案是否被刪除。
+MISSING_PATH_MARKER: str = "  [擷取時找不到]"
+PENDING_PATH_MARKER: str = "  [擷取時尚未建立：來源票未完成，宣告會寫入]"
+
+_UNFINISHED_STATUSES: frozenset = frozenset(
+    {STATUS_PENDING, STATUS_IN_PROGRESS, STATUS_BLOCKED}
+)
 
 # glob 字元：含此類字元的 token 無法用 Path.exists 字面比對存在性
 # （missing_where_paths 僅做字面路徑存在性檢查，不展開 glob），存在性檢查
@@ -89,6 +106,53 @@ _GLOB_CHARS: frozenset = frozenset("*?[")
 def _is_glob_token(token: str) -> bool:
     """token（含 `::read` 等意圖標記）是否含 glob 萬用字元。"""
     return any(ch in token for ch in _GLOB_CHARS)
+
+
+def _normalize_repo_path(token: str) -> Optional[str]:
+    """token 轉為 repo 根相對路徑；指向 repo 外或 repo 根本身時回傳 None。"""
+    path, _intent = parse_file_intent(token)
+    normalized = posixpath.normpath(path.rstrip("/"))
+    if posixpath.isabs(path) or normalized == "." or normalized.startswith(".."):
+        return None
+    return normalized
+
+
+def _tokens_in_main_head(tokens: List[str]) -> set:
+    """回傳 tokens 中存在於主 checkout HEAD 的項目（檔案或目錄）。
+
+    git 讀取失敗時寫 stderr 並回傳空集合，呼叫端退回只依檔案系統判定。
+    """
+    # repo 外路徑會讓 ls-tree 整批以非 0 結束，須先濾掉
+    paths = {token: _normalize_repo_path(token) for token in tokens}
+    queried = sorted({path for path in paths.values() if path is not None})
+    if not queried:
+        return set()
+    # -t：同時列出目錄與其下檔案時，目錄本身仍會出現在輸出中
+    command = [
+        "git", "-C", str(get_ticket_state_root()), "ls-tree",
+        "--full-tree", "-t", "--name-only", "-z", "HEAD", "--", *queried,
+    ]
+    try:
+        proc = subprocess.run(command, capture_output=True)
+    except OSError as exc:
+        sys.stderr.write(f"[Context Bundle] git ls-tree 無法執行：{exc}\n")
+        return set()
+    if proc.returncode != 0:
+        reason = " ".join(proc.stderr.decode("utf-8", "replace").split())
+        sys.stderr.write(
+            f"[Context Bundle] git ls-tree 失敗（exit {proc.returncode}）：{reason}\n"
+        )
+        return set()
+    found = set(proc.stdout.decode("utf-8", "replace").split("\0"))
+    return {token for token, path in paths.items() if path in found}
+
+
+def _path_marker(item: str, source: ExtractedField) -> str:
+    """找不到的路徑依來源票狀態與寫入宣告選擇標示。"""
+    declared = {"type": source.source_type, "where": {"files": [item]}}
+    if source.source_status in _UNFINISHED_STATUSES and write_files(declared):
+        return PENDING_PATH_MARKER
+    return MISSING_PATH_MARKER
 
 # Status-aware 標籤：依來源票 status 分流 render 提示，避免 completed 來源的
 # 結論被隱藏、closed 來源被導向永遠空白的 Solution 章節（closed 語意為「不做
@@ -239,6 +303,7 @@ class ExtractedField:
     raw_value: Any  # str | list[str]
     truncated: bool = False
     source_status: str = ""  # 來源票 status（frontmatter），驅動 render 端 status 標籤
+    source_type: str = ""  # 來源票 type，決定未標意圖的 where.files 是否視為寫入
 
 
 @dataclass
@@ -497,10 +562,13 @@ def _detect_uc_references(target: dict) -> list:
 def _fetch_uc_summary(uc_id: str) -> Optional[dict]:
     """呼叫 `doc uc summary --json` 取得 UC 摘要。Non-raising：失敗回傳 None 並寫 stderr。"""
     try:
-        proc = subprocess.run(
-            ["doc", "uc", "summary", uc_id, "--json"],
-            capture_output=True,
-            text=True,
+        skill_cli = load_claude_lib("skill_cli")
+        if skill_cli is None:
+            raise FileNotFoundError("找不到 .claude/lib/skill_cli.py")
+        proc = skill_cli.run_skill_cli(
+            "doc",
+            ["uc", "summary", uc_id, "--json"],
+            get_cli_code_root(),
             timeout=DOC_CLI_TIMEOUT_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -672,6 +740,7 @@ def extract_context_bundle(target_ticket: dict) -> ExtractResult:
 
         result.sources_ok += 1
         source_status = source.get("status") if isinstance(source, dict) else None
+        source_type = source.get("type") if isinstance(source, dict) else None
         for rule in EXTRACTABLE_FIELDS:
             raw = _read_nested(source, rule.source_field)
             if _is_placeholder(raw):
@@ -717,6 +786,7 @@ def extract_context_bundle(target_ticket: dict) -> ExtractResult:
                         raw_value=items,
                         truncated=truncated,
                         source_status=source_status or "",
+                        source_type=source_type or "",
                     )
                 )
             else:
@@ -729,6 +799,7 @@ def extract_context_bundle(target_ticket: dict) -> ExtractResult:
                         raw_value=raw,
                         truncated=False,
                         source_status=source_status or "",
+                        source_type=source_type or "",
                     )
                 )
 
@@ -811,9 +882,10 @@ def render_context_bundle_markdown(result: ExtractResult) -> str:
                         item for item in f.raw_value if not _is_glob_token(item)
                     ]
                     missing = set(missing_where_paths(project_root, checkable))
+                    missing -= _tokens_in_main_head(list(missing))
                 for item in f.raw_value:
                     line = rule.format_template.format(source_id=f.source_id, value=item)
-                    marker = MISSING_PATH_MARKER if item in missing else ""
+                    marker = _path_marker(item, f) if item in missing else ""
                     lines.append(f"{line}{marker}{suffix}")
             else:
                 line = rule.format_template.format(source_id=f.source_id, value=f.raw_value)
@@ -1270,6 +1342,7 @@ __all__ = [
     "MAX_ITEMS_PER_FIELD",
     "MAX_TOTAL_CHARS",
     "MISSING_PATH_MARKER",
+    "PENDING_PATH_MARKER",
     "SOURCE_PRIORITY",
     "TRUNCATE_INDICATOR",
     # Dataclasses

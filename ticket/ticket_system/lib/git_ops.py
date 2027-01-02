@@ -45,6 +45,7 @@ update-ref 成功後（HEAD 已推進），以 ``_sync_shared_index_after_commit
 from __future__ import annotations
 
 import glob
+import io
 import os
 import re
 import subprocess
@@ -126,6 +127,9 @@ def _fallback_run_with_graceful_timeout(args, timeout, grace=None, **popen_kwarg
     with subprocess.Popen(
         args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **popen_kwargs
     ) as proc:
+        if stdin is not None and isinstance(proc.stdin, io.TextIOWrapper):
+            # Windows 的文字模式會把 stdin 的換行寫成 CRLF；hash-object 等讀 stdin 的命令因此收到不同內容
+            proc.stdin.reconfigure(newline="\n")
         try:
             out, err = proc.communicate(input_text, timeout=timeout)
         except subprocess.TimeoutExpired:

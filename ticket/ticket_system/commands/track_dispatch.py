@@ -35,7 +35,9 @@ if __name__ == "__main__":
 import argparse
 import importlib.util
 import json
+import os
 import re
+import shlex
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -49,7 +51,11 @@ from ticket_system.commands.track_dispatch_validate import (
 from ticket_system.commands.track_prepared import DECISION_LOG_FILENAME
 from ticket_system.constants import STATUS_PENDING
 from ticket_system.lib.dispatch_common import PrecheckItem, exit_code_for
-from ticket_system.lib.paths import get_project_root, get_ticket_state_root
+from ticket_system.lib.paths import (
+    get_git_common_dir,
+    get_project_root,
+    get_ticket_state_root,
+)
 from ticket_system.lib.precondition import _resolve_hook_logs_dir
 from ticket_system.lib.prepared_state import (
     OUTDATED_REASON_TEXT,
@@ -136,6 +142,19 @@ def _gate_checks_for(files) -> list:
         return []
 
 
+def _joined_note(note) -> str:
+    """把 --note（None、字串或清單）合成單行；空值略過，其餘以「；」相接。
+
+    派發日誌一筆須為單行（claim --as 只比對行首為時間戳的那一行），故每個值
+    用 splitlines 壓行（split("\\n") 會留下 CRLF 的 \\r）。
+    """
+    if not note:
+        return ""
+    values = [note] if isinstance(note, str) else note
+    lines = (" ".join(value.splitlines()).strip() for value in values)
+    return "；".join(line for line in lines if line)
+
+
 def _build_skeleton(args: argparse.Namespace, test_entries=(), gate_checks=()) -> str:
     """依 --kind 產生骨架文字（review 變體不含 claim/收尾協議）。
 
@@ -162,8 +181,9 @@ def _build_skeleton(args: argparse.Namespace, test_entries=(), gate_checks=()) -
         ticket_type=getattr(args, "_ticket_type", "") or "",
         closing=getattr(args, "closing", None) or "complete",
         has_context_bundle=getattr(args, "_has_context_bundle", True),
-        has_note=bool(args.note),
+        has_note=bool(_joined_note(args.note)),
         read_only=getattr(args, "_read_only", False),
+        env_prefix=getattr(args, "_env_prefix", ""),
     )
 
 
@@ -544,6 +564,60 @@ def _closing_conflicts_with_isolation(args: argparse.Namespace) -> bool:
     )
 
 
+NESTED_FLAGS_CONFLICT_MESSAGE = (
+    "[ERROR] 票在子 repo：派發不帶 --isolation worktree（隔離工作樹建在根 repo，寫不到子 repo），"
+    "也不用 --closing complete（由 PM 合併後執行）。改用 --closing report。"
+)
+
+
+def _nested_env_prefix() -> str:
+    """票庫是巢狀子 repo 時回傳「CLAUDE_PROJECT_DIR=<路徑> 」，否則空字串。"""
+    root = Path(os.path.realpath(get_ticket_state_root()))
+    own, outer = get_git_common_dir(root), get_git_common_dir(root.parent)
+    if own is None or outer is None or own == outer:
+        return ""
+    if not (outer.parent / ".claude" / "skills" / "ticket").is_dir():
+        return ""
+    return f"CLAUDE_PROJECT_DIR={shlex.quote(str(root))} "
+
+
+def _has_root_only_flags(args: argparse.Namespace) -> bool:
+    """是否帶了從根 repo 派發子 repo 票時做不到的旗標。"""
+    return (
+        getattr(args, "isolation", None) == "worktree"
+        or getattr(args, "closing", None) == "complete"
+    )
+
+
+def _nested_flags_conflict(args: argparse.Namespace) -> bool:
+    """子 repo 派發帶了根 repo 做不到的旗標，且 cwd 不在該子 repo 內。"""
+    return (
+        _has_root_only_flags(args)
+        and get_git_common_dir() != get_git_common_dir(get_ticket_state_root())
+    )
+
+
+def _apply_nested_defaults(args: argparse.Namespace) -> bool:
+    """子 repo 的 normal 派發套用預設（不隔離、止於回報）；旗標衝突時回傳 False。
+
+    帶了 --isolation worktree 或 --closing complete 而 cwd 在該子 repo 內時照旗標執行。
+    """
+    if not args._env_prefix or args.kind != "normal":
+        return True
+    if _nested_flags_conflict(args):
+        return False
+    if not _has_root_only_flags(args):
+        args.isolation, args.closing = "none", "report"
+    return True
+
+
+def _commit_section_content(env_prefix: str) -> str:
+    """票面「### Commit 規範」內容；子 repo 時獨立成行的提交命令帶前綴。"""
+    return STAGING_PHRASE_AGENT.replace(
+        "\n  ticket track commit ", f"\n  {env_prefix}ticket track commit "
+    )
+
+
 def execute_dispatch(args: argparse.Namespace, version: str) -> int:
     """派發即落票：--note 寫入派發日誌章節 + kind="normal" 且
     commit_policy="agent" 時冪等寫入/更新「### Commit 規範」固定章節（骨架
@@ -574,6 +648,11 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
     """
     if _closing_conflicts_with_isolation(args):
         sys.stderr.write(CLOSING_ISOLATION_CONFLICT_MESSAGE + "\n")
+        return 1
+
+    args._env_prefix = _nested_env_prefix()
+    if not _apply_nested_defaults(args):
+        sys.stderr.write(NESTED_FLAGS_CONFLICT_MESSAGE + "\n")
         return 1
 
     ticket_path = get_ticket_path(version, args.ticket_id)
@@ -609,8 +688,13 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
                 print(format_error(ErrorMessages.BODY_CONTENT_NOT_FOUND, ticket_id=args.ticket_id))
                 return 1
 
+            # 審查派發的對象本來就唯讀，不以 --as 判定寫檔工具
             readiness_items = collect_readiness_items(
-                ticket, body, get_project_root(), ticket_id=args.ticket_id
+                ticket,
+                body,
+                get_project_root(),
+                ticket_id=args.ticket_id,
+                agent_name=None if args.kind == "review" else args.as_agent,
             )
             validate_items = collect_validate_items(
                 ticket, body, get_project_root(), ticket_id=args.ticket_id
@@ -626,15 +710,15 @@ def execute_dispatch(args: argparse.Namespace, version: str) -> int:
             # claim --as 依「對象=」判定接手者；放在 readiness 之前，行尾欄位不變
             if args.as_agent:
                 precheck_note = f"對象={args.as_agent}｜{precheck_note}"
-            if args.note:
-                # 一筆日誌須為單行：claim --as 只比對行首為時間戳的那一行
-                note = " ".join(args.note.splitlines())
+            note = _joined_note(args.note)
+            if note:
                 precheck_note = f"{note}｜{precheck_note}"
 
             updated_body = _append_dispatch_note(body, precheck_note)
             if needs_commit_section and not _is_read_only_ticket(ticket):
                 updated_body = _ensure_managed_section(
-                    updated_body, COMMIT_SECTION_HEADING, STAGING_PHRASE_AGENT)
+                    updated_body, COMMIT_SECTION_HEADING,
+                    _commit_section_content(args._env_prefix))
             if _is_hook_imp_ticket(ticket):
                 updated_body = _ensure_managed_section(
                     updated_body, CLOSING_PREREQ_SECTION, HOOK_CLOSING_PREREQ_CONTENT)
@@ -694,8 +778,9 @@ def register_dispatch_command(subparsers: "argparse._SubParsersAction") -> None:
     p_dispatch.add_argument(
         "--note",
         dest="note",
+        action="append",
         default=None,
-        help="派發瞬間的暫態約束/步驟，帶時間戳寫入票的「派發日誌」章節（不進 Context Bundle）",
+        help="派發瞬間的暫態約束/步驟，可重複給，依序合成同一筆，帶時間戳寫入票的「派發日誌」章節（不進 Context Bundle）",
     )
     p_dispatch.add_argument(
         "--kind",

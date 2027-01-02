@@ -118,6 +118,60 @@ def test_pending_under_completed_child_stays_with_its_parent(root):
     assert (_dir(root, TARGET) / f"{SRC}.md").exists()
 
 
+def _count_subtree_parses(monkeypatch) -> list:
+    """記錄 _collect_subtree 執行期間 _load_ticket_from_path 的每次呼叫。"""
+    import ticket_system.commands.migrate as migrate_mod
+
+    real_collect = migrate_mod._collect_subtree
+    real_load = migrate_mod._load_ticket_from_path
+    parsed = []
+
+    def counting_load(path):
+        parsed.append(path.stem)
+        return real_load(path)
+
+    def counting_collect(source_id):
+        with monkeypatch.context() as patch:
+            patch.setattr(migrate_mod, "_load_ticket_from_path", counting_load)
+            return real_collect(source_id)
+
+    monkeypatch.setattr(migrate_mod, "_collect_subtree", counting_collect)
+    return parsed
+
+
+def test_subtree_parses_only_prefixed_files(root, monkeypatch):
+    for n in range(100, 150):
+        _write(root, f"0.20.0-W3-{n}")
+    _write(root, SRC)
+    _write(root, CHILD, parent_id=SRC)
+    _write(root, GRANDCHILD, parent_id=CHILD)
+    parsed = _count_subtree_parses(monkeypatch)
+    assert _migrate_single_ticket("0.20.0", SRC, TARGET, backup=False) == 0
+    assert sorted(parsed) == [CHILD, GRANDCHILD]
+
+
+def test_batch_without_descendants_parses_nothing(root, tmp_path, monkeypatch):
+    ids = [f"0.20.0-W3-{n}" for n in range(100, 110)]
+    for tid in ids:
+        _write(root, tid)
+    config = tmp_path / "m.yaml"
+    config.write_text(yaml.dump({"migrations": [
+        {"source": tid, "target_version": TARGET} for tid in ids]}), encoding="utf-8")
+    parsed = _count_subtree_parses(monkeypatch)
+    assert _batch_migrate("0.20.0", str(config), backup=False) == 0
+    assert all((_dir(root, TARGET) / f"{tid}.md").exists() for tid in ids)
+    assert parsed == []
+
+
+def test_descendant_file_with_description_suffix_moves(root):
+    _write(root, SRC)
+    child = _write(root, CHILD, parent_id=SRC)
+    child.rename(child.with_name(f"{CHILD}-some-description.md"))
+    assert _migrate_single_ticket("0.20.0", SRC, TARGET, backup=False) == 0
+    assert _read(_dir(root, TARGET) / f"{CHILD}.md")["version"] == TARGET
+    assert not list(_dir(root, "0.20.0").glob(f"{CHILD}*.md"))
+
+
 def test_existing_destination_file_rejects_whole_subtree_without_writes(root, capsys):
     src = _write(root, SRC)
     child = _write(root, CHILD, parent_id=SRC)

@@ -2,6 +2,41 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`ticket_system/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 3.1.0（2027-01-02）— 本版變更：
+
+- **Windows 上提交票面與工作日誌不再混入 CRLF**：以追加行方式提交時，送給 git 的內容固定用 LF，提交後的換行與原內容一致。已在 Windows 10 實機驗證。
+- **Context Bundle 的 Related Files 不再把存在或即將新增的檔標為不存在**：工作目錄沒有、但主 checkout 的 HEAD 有的檔案或目錄不再加標示（放寬）。其餘找不到的路徑改用兩種標示：來源票為 pending、in_progress、blocked 且宣告寫入該檔時標「擷取時尚未建立：來源票未完成，宣告會寫入」，否則標「擷取時找不到」。git 讀取失敗時在 stderr 寫原因，退回只依工作目錄判定。已寫進票面的舊標示不回寫，重新抽取時更新。建票與派發前的路徑存在性檢查不變。
+- **`ticket track agent-usage`**：唯讀列出本 session 子代理人目前的 context 用量與可否續用，預設門檻 400,000 token。〈續用 / 放生二分判準〉改以這個判定決定是否放生；派發通道條文補上交付物沒有第二個存放處時須先落檔。
+- **紅燈階段寫明要跑與不跑的項目**：`tdd` 新增〈紅燈階段的執行範圍〉，只跑新增的紅燈測試、測試工具自己的測試與受影響的測試檔，不跑完整套件，也不為驗證功能而建置 App 或操作實機。`ticket` 的建票說明新增驗收條件檢查：要求建置、實機或端對端驗證時，確認該票完成後功能已存在，並寫明較輕的驗證為何證明不了（tarrragon/claude#219）。
+- **代理人提出、用戶點選同意的數字，在規則中標為建議值**：撰寫規則、門檻或審查結論時，這類數字不再寫成「用戶裁定」，改寫成建議值並註明「代理人建議（日期），用戶同意試行」。只適用之後新增或改寫的條文，既有條文不必回頭改。條文在 `.claude/pm-rules/pm-quality-baseline.md` 規則 8；`ticket track dispatch --kind review` 的骨架同步改為量測、用戶裁定、外部規格、推論、建議值五種標示。
+- **掃描型測試清單補齊並加漏宣告檢查**：清單新增讀取 hook、設定、skill 檔案與測試檔的掃描型測試，混在行為測試檔內的掃描測試拆成獨立檔。改動 `.claude` 的 `.py` 都會加跑 hooks 套件中範圍相符的測試檔。列舉真實目錄而沒有宣告的測試檔會翻紅，這項檢查只在框架上游執行。專案沒有安裝某個 skill 時，略過清單中它的鍵並寫日誌。
+- **派發骨架收尾句依提交政策選用**：`--commit-policy pm` 與 `none` 的寫入票收尾句不再要求 commit，與政策行一致；唯讀票一律視為 `none`，且不再印「先實跑新增測試」的紅燈句。政策 `agent` 的寫入票骨架不變。
+- **派發時給多個 `--note` 不再只留最後一則**：`ticket track dispatch` 的 `--note` 可重複給，依序合成同一筆派發日誌；空白的 `--note` 視為沒有給。
+- **框架程式呼叫 ticket 與 doc 不再依賴 PATH 上的指令**（tarrragon/claude#230）：Windows 的指令檔沒有副檔名，Python 程式以裸名呼叫時找不到，或執行到殘留的舊版 `.exe`，相關檢查因此靜默略過。現在一律以 `uv run --project` 執行專案內的 skill。
+  - 改到的地方：worktree 查票、version-release 搬票、紅燈紀錄、派發改寫、身分綁定、排程提示、收尾稽核、實驗器材檢查、派發檢查的 UC 對齊與 UC 摘要、`doc` 讀取票面。
+  - 放寬：PATH 上沒有 `ticket` 也能執行，接手的派發不再因此被擋；linked worktree 沒有 `.claude/` 時改用主 checkout 的 skill。
+  - 收緊：原本被略過的檢查現在會執行。驗收條件引用的 UC 不存在或指紋漂移時，派發檢查不通過；未處置的實驗器材殘留會擋下。
+  - 收緊：PATH 上自行安裝或自訂的 `ticket` 不再被這些地方使用。專案與主 checkout 都沒有 `.claude/skills/ticket` 時視為找不到 CLI，接手的派發會被擋下。
+  - 安裝 CLI 的腳本固定以 LF 寫出指令檔；安裝目錄內有同名 `.exe` 時印警告與移除命令，不自動刪除。
+  - 已在 Windows 10 驗證：一筆隔離派發的改寫、指令檔的換行、同名 `.exe` 的警告。其餘地方以替身驗證。
+- **實作票結案改看重構結論**：Solution 要寫出重構結論（例如「重構需要：否」「無需重構」）或有效的豁免行，才能結案。只提到檔名、只寫「Phase 4」標題、「未做多視角審查」，或只寫「並行評估」「code review」「Layer 2」的票，結案時會被擋下，補一行結論即可。
+  - 放寬：「重構需要：否」與「重構需要（是/否）：否」原本會被擋，現在放行。
+  - 派發骨架改為要求代理人單人完成評估，不再寫多視角審查由派發者執行。Review Status 只在列有執行者以外的審查者時寫 `reviewed`，只有評估時寫 `n/a`。
+  - 已知漏判：表格「重構需要｜未評估」與「重構需要？待決定」沒有結論，也會放行。
+- **代理人勾驗收要帶自己的身份，不符時擋下**：派發骨架的收尾句改為只勾已達成的條目，命令帶 `--as <代理人>`；勾選的人不是這張票目前的執行者時，由警告改為擋下。被擋時由原執行者勾選，或由派發者改派後再勾。派發日誌寫明不勾、或由派發者勾的條目不勾，與骨架的指示不衝突。
+- **搬票改依檔名前綴收集子孫**：`ticket migrate` 只解析檔名以 `<來源 ID>.` 開頭的票檔，不再逐張解析整個票庫，票庫愈大、批量愈多時差異愈明顯。收緊：frontmatter 的 id 帶此前綴、檔名卻不是的票，不再連帶搬移。
+- **子 repo 的票派發後，印出的命令可從根 repo 照貼**（tarrragon/claude#185）：適用於根 repo 底下另有一個裝了 ticket skill 的 git repo。`dispatch` 骨架與票面 Commit 規範的 `ticket track` 命令都帶 `CLAUDE_PROJECT_DIR=<子 repo>` 前綴，收尾止於回報 PM，也不再要求 `--isolation worktree`；骨架文字不再被派發守衛當成認不出的路徑而擋下。
+  - 收緊：從子 repo 以外的目錄派發這類票時，帶 `--isolation worktree` 或 `--closing complete` 會以結束碼 1 拒絕，不寫票面。不帶這兩個旗標即可。
+  - 放寬：`ticket track commit --worktree` 改以票所在的 repo 判定工作樹，可提交子 repo 的 linked worktree。收緊：此時給根 repo 的工作樹改為拒絕，原本會提交到根 repo。`commit-files` 不變。
+  - 仍要自己避開：在根 repo 的 session 裡 `cd` 進子 repo 再帶 `--isolation worktree` 派發時不會拒絕，但隔離工作樹建在根 repo，寫不到子 repo。
+- **使用端提交框架更新時，沒有改過的框架 hook 不再跑測試**（放寬）：框架沒有本地修改的專案，提交拉取的更新不再因框架測試逾時或紅燈被擋，Windows 也一樣。拉取時會把上游檔案的編號記在本機的 git 目錄，提交時用它判斷有沒有改過。
+  - 先用本版拉取一次才有這份紀錄。紀錄讀不到，或在 linked worktree 提交時，照舊執行測試。
+  - 照跑：`.claude/hooks`，或 lib、skills、config 的產品 `.py` 有任何本地修改或刪除時，觸及的 hook 全部照跑，擋下訊息寫明原因。只同步部分 skill 的專案屬於這種情形。專案自己新增的 hook 也照跑。
+  - 不影響略過：`settings.json`，以及 config、skills 的非 `.py` 檔。這些檔的本地修改造成的框架測試紅燈，不再擋下提交。
+  - 例外見本版〈Known issues〉：專案自己新增的 `conftest.py` 或 lib 模組不算本地修改。
+- **派發前檢查代理人有沒有寫檔工具**：`dispatch-readiness` 新增檢查 9（`readiness.agent-write-tools`）。票有寫入檔，而代理人定義檔的 `tools` 欄沒有 `Edit` 或 `Write` 時警告，`dispatch` 與 `mark-prepared --dry-run` 一併列出，不阻擋派發與標記。代理人取 `dispatch --as`，沒有時取 `who.current`；審查派發（`--kind review`）只看 `who.current`。原本沒有警告的票可能因此由結束碼 0 變成 1。
+- **標記可派工之後又補充分析，標記會過期**：實作票標記為備妥後，Problem Analysis 又有人寫入新內容時，派發會提示標記已過期，不阻擋。看到提示時，把新內容對照到票面各欄位、改寫後重新執行 `ticket track mark-prepared`。本版之前的舊標記不比對。做法在 `.claude/references/implementation-ticket-readiness.md`〈標記之後追加裁定〉。
+
 **Version**: 3.0.1（2026-12-31）— 本版變更：
 
 - **Windows 上不再反覆重裝出不能執行的 CLI**：重裝 hook 自行依 `PATH` 找 cwd-resolving shim，在 Windows 認得 shim；uv receipt 的 `directory` 與 `editable` 兩種來源都讀得到，位置取自 `uv tool dir`。ticket、doc、worktree 確實要重裝時帶 `--editable`，其餘 CLI 維持複製安裝；shim 讀不到時只提示不重裝。先前被重裝成不能執行的 `.exe` 不會自動換掉，處理方式見本版〈遷移步驟〉。同一台電腦還有專案停在 4.0.0 時，在那個專案執行 ticket、doc、worktree 仍會把它換回不能執行的版本，所以要先更新該電腦的全部專案。Windows 的條件以替身重現，沒有在 Windows 實機驗證（tarrragon/claude#230）。

@@ -686,6 +686,112 @@ class TestRenderMissingPathMarking:
         assert MISSING_PATH_MARKER in missing_line
 
 
+TICKET_STATE_ROOT_PATH = (
+    "ticket_system.lib.context_bundle_extractor.get_ticket_state_root"
+)
+NOT_FOUND_TEXT = "擷取時找不到"
+PENDING_TEXT = "來源票未完成，宣告會寫入"
+
+
+def _commit_files(repo, paths):
+    """在 repo 建立並提交 paths，之後連同空目錄從工作目錄刪除（只留在 HEAD）。"""
+
+    def git(*args):
+        subprocess.run(
+            ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@t",
+             "-c", "commit.gpgsign=false", *args],
+            check=True, capture_output=True,
+        )
+
+    git("init", "-q")
+    for path in paths:
+        target = repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "init")
+    for path in paths:
+        (repo / path).unlink()
+    for parent in {(repo / path).parent for path in paths} - {repo}:
+        parent.rmdir()
+
+
+def _render_where_files(root, where_files, **source_fields):
+    """以單一來源票渲染，回傳 Related Files 的 {路徑: 該行}。"""
+    target = _make_target(source_ticket="0.18.0-W17-001")
+    source = _make_source("0.18.0-W17-001", where_files=where_files)
+    source.update(source_fields)
+    with patch(LOAD_TICKET_PATH, return_value=source):
+        result = extract_context_bundle(target)
+    # create=True：讓尚未匯入 get_ticket_state_root 的版本也能跑出行為紅燈
+    with patch(GET_PROJECT_ROOT_PATH, return_value=root), patch(
+        TICKET_STATE_ROOT_PATH, return_value=root, create=True
+    ):
+        md = render_context_bundle_markdown(result)
+    return {
+        path: next(
+            line for line in md.splitlines() if line.startswith(f"- {path}  ")
+        )
+        for path in where_files
+    }
+
+
+class TestRenderMissingPathSource:
+    """檔案不在工作目錄時，依主 checkout 的 HEAD 與來源票決定標示。"""
+
+    @pytest.mark.parametrize("status", ["pending", "in_progress", "blocked"])
+    def test_unfinished_source_writing_file_is_pending(self, tmp_path, status):
+        lines = _render_where_files(tmp_path, ["new.py"], status=status, type="IMP")
+
+        assert PENDING_TEXT in lines["new.py"]
+
+    @pytest.mark.parametrize(
+        "where_files",
+        [
+            ["lib/a.py", "lib/中文檔.py"],
+            ["lib/", "lib/a.py"],
+            ["lib/a.py::write", "/outside/x.py", "../x.py", "./lib/中文檔.py"],
+        ],
+    )
+    def test_path_in_main_head_has_no_marker(self, tmp_path, where_files):
+        _commit_files(tmp_path, ["lib/a.py", "lib/中文檔.py"])
+
+        lines = _render_where_files(tmp_path, where_files)
+
+        for path, line in lines.items():
+            outside = path.startswith(("/", ".."))
+            # "  [" 涵蓋任何一種標示，不限定標示文字
+            assert ("  [" in line) is outside, line
+
+    @pytest.mark.parametrize(
+        "path, source_fields",
+        [
+            ("new.py::read", {"status": "pending", "type": "IMP"}),
+            ("new.py", {"status": "pending", "type": "ANA"}),
+            ("new.py", {"status": "completed", "type": "IMP"}),
+        ],
+    )
+    def test_not_pending_is_not_found(self, tmp_path, path, source_fields):
+        lines = _render_where_files(tmp_path, [path], **source_fields)
+
+        assert NOT_FOUND_TEXT in lines[path]
+        assert PENDING_TEXT not in lines[path]
+
+    @pytest.mark.parametrize("git_error", [None, OSError("no git")])
+    def test_git_failure_reports_reason_and_keeps_marker(
+        self, tmp_path, capsys, git_error
+    ):
+        """tmp_path 非 git repo（結束碼非 0），或 git 無法執行。"""
+        if git_error is None:
+            lines = _render_where_files(tmp_path, ["gone.py"])
+        else:
+            with patch(SUBPROCESS_RUN_PATH, side_effect=git_error):
+                lines = _render_where_files(tmp_path, ["gone.py"])
+
+        assert NOT_FOUND_TEXT in lines["gone.py"]
+        assert "git ls-tree" in capsys.readouterr().err
+
+
 # ============================================================================
 # 群組 D：CLI 對接（L2 整合 + S16smoke）
 # ============================================================================
@@ -1165,6 +1271,23 @@ class TestGroupF_UcInjection:
         assert "### UC Context" in rendered
         assert "#### UC-01: 測試標題" in rendered
         assert "1. **步驟一**" in rendered
+
+    def test_injects_uc_context_without_doc_on_path(self):
+        target = _make_target(source_ticket="0.18.0-W17-001")
+        target["what"] = "實作 UC-01 相關功能"
+        source = _make_source("0.18.0-W17-001")
+
+        def run_without_doc(cmd, **_kwargs):
+            if cmd[0] != "uv":
+                raise FileNotFoundError(cmd[0])
+            assert "doc" in cmd
+            return _fake_uc_proc()
+
+        with patch(LOAD_TICKET_PATH, return_value=source):
+            with patch(SUBPROCESS_RUN_PATH, side_effect=run_without_doc):
+                result = extract_context_bundle(target)
+
+        assert [item["uc_id"] for item in result.uc_context] == ["UC-01"]
 
     def test_no_reference_skips_injection(self):
         target = _make_target(source_ticket="0.18.0-W17-001")

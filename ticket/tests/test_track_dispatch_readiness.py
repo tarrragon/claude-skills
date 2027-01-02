@@ -25,6 +25,8 @@ from pathlib import Path
 from typing import Optional
 from unittest.mock import patch
 
+import pytest
+
 from ticket_system.commands.track_dispatch_readiness import (
     check_acceptance_path_coverage,
     check_acceptance_writeset_consistency,
@@ -1172,7 +1174,125 @@ class TestExitCodeSemantics592_3:
             "[FAIL] 照票執行會被下游拒絕：檢查 7 where.files 寫入宣告（強制）"
         )
 
-    def test_collect_returns_8_items_with_directory_id(self, tmp_path):
+    def test_collect_returns_items_with_directory_id(self, tmp_path):
         items = collect_readiness_items(_prep(tmp_path, _t3(["a.md"])), _SHORT_CB, tmp_path)
-        assert len(items) == 8
+        assert len(items) == 9
         assert "readiness.directory-declaration" in [i.id for i in items]
+
+
+# ---------------------------------------------------------------------------
+# 檢查 9：代理人寫檔工具
+# ---------------------------------------------------------------------------
+
+_AGENT = "some-agent"
+
+
+def _define_agent(root: Path, frontmatter: str, name: str = _AGENT) -> None:
+    target = root / ".claude" / "agents" / f"{name}.md"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"---\nname: {name}\n{frontmatter}---\n\n本文\n", encoding="utf-8")
+
+
+def _t9(files=("a.md", "b.md"), who=_AGENT):
+    return {"id": "9.9.9-W1-009", "where": {"files": list(files)}, "who": {"current": who}}
+
+
+def _check9(root: Path, ticket: dict, agent_name=None):
+    from ticket_system.commands.track_dispatch_readiness import check_agent_write_tools
+
+    return check_agent_write_tools(ticket, root, agent_name)
+
+
+class TestAgentWriteTools:
+    @pytest.mark.parametrize(
+        "frontmatter",
+        [
+            "tools: Read, Grep, Bash\n",
+            "tools: Read, mcp__serena__*\n",
+            "tools: Read, NotebookEdit, mcp__x__Write\n",
+            "tools:\n  - Read\n  - Grep\n",
+        ],
+        ids=["no-write", "serena-only", "similar-names", "list-without-write"],
+    )
+    def test_without_write_tool_warns(self, tmp_path, frontmatter):
+        _define_agent(tmp_path, frontmatter)
+        status, msg = _check9(tmp_path, _t9())
+        assert status == "warn"
+        assert msg == (
+            f"{_AGENT} 的工具清單沒有 Edit 或 Write，改不了 where.files 的 2 個檔；"
+            "改派有寫檔工具的代理人（ticket track set-who 9.9.9-W1-009 --current <代理人>），"
+            "只讀的檔標 ::read"
+        )
+
+    @pytest.mark.parametrize(
+        "frontmatter",
+        [
+            "tools: Read, Edit\n",
+            "tools: Read,Write\n",
+            "tools: MultiEdit\n",
+            'tools: "*"\n',
+            "tools:\n  - Read\n  - Write\n",
+        ],
+        ids=["edit", "write", "multiedit", "star", "list"],
+    )
+    def test_with_write_tool_passes(self, tmp_path, frontmatter):
+        _define_agent(tmp_path, frontmatter)
+        assert _check9(tmp_path, _t9()) == ("pass", f"{_AGENT} 有寫檔工具")
+
+    @pytest.mark.parametrize("frontmatter", ["", "tools:\n"], ids=["absent", "null"])
+    def test_without_tools_field_passes(self, tmp_path, frontmatter):
+        _define_agent(tmp_path, frontmatter)
+        assert _check9(tmp_path, _t9()) == ("pass", f"{_AGENT} 沒有 tools 欄（繼承全部工具）")
+
+    @pytest.mark.parametrize("files", [[], ["a.md::read", "b.md::read"]], ids=["empty", "all-read"])
+    def test_empty_write_set_passes(self, tmp_path, files):
+        _define_agent(tmp_path, "tools: Read\n")
+        assert _check9(tmp_path, _t9(files)) == ("pass", "沒有寫入檔")
+
+    @pytest.mark.parametrize("who", [{"current": ""}, {}, None, ""])
+    def test_no_agent_passes(self, tmp_path, who):
+        ticket = _t9()
+        ticket["who"] = who
+        assert _check9(tmp_path, ticket) == ("pass", "未指定代理人")
+
+    def test_who_as_plain_string_is_agent_name(self, tmp_path):
+        _define_agent(tmp_path, "tools: Read\n")
+        ticket = _t9()
+        ticket["who"] = _AGENT
+        assert _check9(tmp_path, ticket)[0] == "warn"
+
+    def test_agent_name_overrides_who(self, tmp_path):
+        _define_agent(tmp_path, "tools: Read\n")
+        _define_agent(tmp_path, "tools: Write\n", name="writer")
+        assert _check9(tmp_path, _t9(), "writer")[0] == "pass"
+        assert _check9(tmp_path, _t9(who="writer"), _AGENT)[0] == "warn"
+
+    def test_agent_without_definition_passes(self, tmp_path):
+        assert _check9(tmp_path, _t9()) == ("pass", f"{_AGENT} 沒有定義檔，未檢查")
+
+    @pytest.mark.parametrize(
+        "content, error",
+        [
+            (b"---\ntools: Read{, x}\ncolor: {a|b}\n: :\n---\n", "YAMLParseError"),
+            (b"---\ntools: Read\n", "YAMLParseError"),
+            (b"\xff\xfe\x00", "UnicodeDecodeError"),
+        ],
+        ids=["bad-yaml", "unclosed", "not-utf8"],
+    )
+    def test_unparsable_definition_passes_with_stderr(self, tmp_path, capsys, content, error):
+        target = tmp_path / ".claude" / "agents" / f"{_AGENT}.md"
+        target.parent.mkdir(parents=True)
+        target.write_bytes(content)
+        assert _check9(tmp_path, _t9()) == ("pass", f"{_AGENT} 的定義檔無法解析，未檢查")
+        assert capsys.readouterr().err == f"[WARNING] 無法解析 {target}：{error}\n"
+
+    def test_cli_exit_code_changes_from_0_to_1(self, tmp_path):
+        _define_agent(tmp_path, "tools: Write\n", name="writer")
+        _define_agent(tmp_path, "tools: Read\n")
+        ticket = {"_body": _SHORT_CB, "acceptance": ["a"], "type": "DOC", **_t9(who="writer")}
+        rc, out, _err = _run(ticket, tmp_path)
+        assert rc == 0, out
+        ticket["who"] = {"current": _AGENT}
+        rc, out, _err = _run(ticket, tmp_path)
+        assert rc == 1
+        assert "[WARN] 檢查 9 代理人寫檔工具" in out

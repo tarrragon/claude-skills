@@ -538,7 +538,8 @@ def _judge_review_status(ticket: Dict[str, Any]) -> Optional[str]:
     """依 Phase 4 審查證據判定 Review Status。
 
     重用 acceptance_checkers.phase4_review_checker 的證據判定（gate 同一份）：
-    非 IMP 回 "n/a"；IMP 有證據回 "reviewed"；無證據或判定器不可用回 None（維持 pending）。
+    非 IMP 回 "n/a"；IMP 有評估且列有執行者以外的審查者回 "reviewed"，只有評估回 "n/a"；
+    沒有評估或判定器不可用回 None（維持 pending）。
     """
     if (ticket.get("type") or "").upper() != "IMP":
         return "n/a"
@@ -550,9 +551,10 @@ def _judge_review_status(ticket: Dict[str, Any]) -> Optional[str]:
     except Exception as exc:  # noqa: BLE001 — 判定器不可用時維持 pending
         sys.stderr.write(f"[complete] Review Status 判定器不可用，維持 pending: {exc}\n")
         return None
-    if p4.has_phase4_review_evidence(ticket.get("_body", "")):
-        return "reviewed"
-    return None
+    body = ticket.get("_body", "")
+    if not p4.has_phase4_review_evidence(body):
+        return None
+    return "reviewed" if p4.has_other_reviewer(body, ticket) else "n/a"
 
 
 def _print_runtime_review_warnings(ticket: Dict[str, Any]) -> None:

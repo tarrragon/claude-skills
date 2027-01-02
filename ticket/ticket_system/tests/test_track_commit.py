@@ -573,6 +573,7 @@ class TestResolveRepoRoot:
             return subprocess.CompletedProcess(args=cmd, returncode=0, stdout=out, stderr="")
 
         with patch.object(track_commit, "resolve_project_cwd", return_value="/repo"), \
+             patch.object(track_commit, "get_ticket_state_root", return_value=Path("/repo")), \
              patch.object(track_commit.subprocess, "run", side_effect=fake_run) as mock_run:
             result = track_commit._resolve_repo_root("/worktrees/wt1")
 
@@ -751,7 +752,8 @@ class TestLinkedWorktreeEndToEnd:
         declared = ["tracked.py", "new_file.py"]
         with patch.object(
             track_commit, "load_ticket", return_value=self._ticket_declaring(declared)
-        ), patch.object(track_commit, "resolve_project_cwd", return_value=str(main_repo)):
+        ), patch.object(track_commit, "resolve_project_cwd", return_value=str(main_repo)), \
+             patch.object(track_commit, "get_ticket_state_root", return_value=main_repo):
             args = _args(
                 ["new_file.py"], message="add new file", worktree=str(worktree_dir)
             )
@@ -774,7 +776,8 @@ class TestLinkedWorktreeEndToEnd:
         declared = ["tracked.py"]
         with patch.object(
             track_commit, "load_ticket", return_value=self._ticket_declaring(declared)
-        ), patch.object(track_commit, "resolve_project_cwd", return_value=str(main_repo)):
+        ), patch.object(track_commit, "resolve_project_cwd", return_value=str(main_repo)), \
+             patch.object(track_commit, "get_ticket_state_root", return_value=main_repo):
             args = _args(
                 ["tracked.py"], message="modify tracked file", worktree=str(worktree_dir)
             )
@@ -822,6 +825,8 @@ class TestWorktreeRejectsOwnTicketMd:
         with patch.object(
             track_commit, "load_ticket", return_value=_ticket(["prod.py"])
         ), patch.object(track_commit, "get_ticket_path", return_value=own), \
+             patch.object(track_commit, "get_ticket_state_root",
+                          return_value=worktree_dir.parent / "main"), \
              patch.object(track_commit, "resolve_project_cwd",
                           return_value=str(worktree_dir.parent / "main")):
             return track_commit.execute_commit(
@@ -1342,3 +1347,75 @@ class TestCommitVersionOption:
 
         assert result.returncode == rc, result.stdout + result.stderr
         assert (_head(repo) != before) is (rc == 0)
+
+
+# --- 票在巢狀子 repo：以子行程執行真實 CLI，移除測試隔離變數 ------------------
+
+
+def _nested_repos(tmp_path):
+    """根 repo、其下的子 repo（持有票）與兩邊各一個 linked worktree。"""
+    root = _init_repo(tmp_path / "root")
+    sub = _init_repo(root / "sub")
+    _write_ticket_md(sub, _VERSION, ["a.txt"])
+    _git(sub, "add", "-A")
+    _git(sub, "commit", "-q", "-m", "ticket")
+    root_wt, sub_wt = tmp_path / "wt-root", tmp_path / "wt-sub"
+    _git(root, "worktree", "add", "-q", "-b", "feat/r", str(root_wt))
+    _git(sub, "worktree", "add", "-q", "-b", "feat/s", str(sub_wt))
+    return {"root": root, "sub": sub, "root_wt": root_wt, "sub_wt": sub_wt}
+
+
+def _commit_in(cwd, project_dir, worktree=None):
+    env = _cli_env(cwd)
+    del env["TICKET_SYSTEM_TEST_ISOLATION"]
+    del env["CLAUDE_PROJECT_DIR"]
+    if project_dir:
+        env["CLAUDE_PROJECT_DIR"] = str(project_dir)
+    option = ["--worktree", str(worktree)] if worktree else []
+    return subprocess.run(
+        [sys.executable, "-m", "ticket_system.scripts.ticket", "track", "commit",
+         _TICKET_ID, "-m", "nested", *option, "--", "a.txt"],
+        cwd=str(cwd), env=env, capture_output=True, text=True,
+    )
+
+
+def _heads(repos):
+    return {name: _head(path) for name, path in repos.items()}
+
+
+def _moved(before, repos):
+    return [name for name, head in _heads(repos).items() if head != before[name]]
+
+
+class TestNestedSubRepoCommit:
+    def test_commits_sub_worktree_from_root(self, tmp_path):
+        repos = _nested_repos(tmp_path)
+        _write(repos["sub_wt"], "a.txt")
+        before = _heads(repos)
+
+        result = _commit_in(repos["root"], repos["sub"], repos["sub_wt"])
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _moved(before, repos) == ["sub_wt"]
+        assert _head_files(repos["sub_wt"]) == ["a.txt"]
+
+    def test_rejects_root_worktree_when_ticket_is_in_sub(self, tmp_path):
+        repos = _nested_repos(tmp_path)
+        _write(repos["root_wt"], "a.txt")
+        before = _heads(repos)
+
+        result = _commit_in(repos["root"], repos["sub"], repos["root_wt"])
+
+        assert result.returncode == 1, result.stdout + result.stderr
+        assert _moved(before, repos) == []
+
+    @pytest.mark.parametrize("env_set", [True, False])
+    def test_without_worktree_option_commits_cwd_worktree(self, tmp_path, env_set):
+        repos = _nested_repos(tmp_path)
+        _write(repos["sub_wt"], "a.txt")
+        before = _heads(repos)
+
+        result = _commit_in(repos["sub_wt"], repos["sub"] if env_set else None)
+
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert _moved(before, repos) == ["sub_wt"]

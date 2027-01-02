@@ -62,7 +62,8 @@ ticket track commit-files -F <訊息檔> --worktree <worktree 絕對路徑> -- <
 |--------|------|-----------|---------------|
 | `.claude/hooks/` 直接子層的 `*.py`（已刪除者不計） | 跑依命名慣例對應的測試檔 | 測試紅燈，或單檔逾時 | 阻擋並印原因 |
 - 沒有對應測試的 hook 檔照常提交，提醒印在 stderr。判定用的 hook 檔不存在時略過該項並印一行。
-- 檢查以清單為準：列入的 hook 檔即使內容與 HEAD 相同也會跑測試。測試總預算 100 秒，呼叫端的逾時須大於此值。
+- 檢查以清單為準，內容是否與 HEAD 相同不影響判定。使用端與上游相同的 hook 會略過：hooks（hook 測試檔 `hooks/tests/test_*.py` 除外）與 lib、skills、config 的產品 `.py` 全部和拉取時記下的上游清單相同，該 hook 是上游檔，且選到的測試檔都是上游原檔。其餘照跑（含主控方、清單不可用），擋下訊息寫明照跑的原因。
+- 測試總預算 100 秒，呼叫端的逾時須大於此值。
 - 擋下後依訊息修正測試，再重新提交；沒有略過用的旗標。`worktree merge`、rebase、cherry-pick 與直接寫入 ref 的提交不經這項檢查。
 
 ### 歸屬 trailer 自動補全
@@ -72,6 +73,8 @@ ticket track commit-files -F <訊息檔> --worktree <worktree 絕對路徑> -- <
 ### `--worktree` 條件
 
 判斷條件是**呼叫 `ticket track commit` 當下 CLI process 的 cwd**；「檔案變更所在位置」不是判斷條件：未帶 `--worktree` 時，repo root 解析為 `resolve_project_cwd()` 所屬 repo，即 process cwd 所在的 repo（ticket shim 慣例於主 repo cwd 執行，故此路徑恆解析為主 repo）；帶 `--worktree <絕對路徑>` 時改以該路徑對應的 git repo root 為準（見 `track_commit.py:_resolve_repo_root` docstring）。**Consequence**：子代理人每次 Bash 呼叫的 cwd 依 harness 慣例重設回主倉庫，即使變更檔案實際存在於 linked worktree 內，只要呼叫當下 cwd 不在該 worktree，未帶 `--worktree` 就會綁定主 repo working tree 執行 git 操作——新檔案無法 `add`（不在主 repo working tree 認知範圍）、已修改檔案因主 repo 版本未變而誤判為空 tree 短路（見下方 Exit code 表）。**Action**：cwd 是否在目標 worktree 內不確定時，一律帶 `--worktree`；三種情境須逐一判斷（agent cwd 在 worktree 內／agent cwd 在主倉庫／PM cwd 被 runtime 切進 worktree，第三種見 `.claude/skills/worktree/references/agent-isolation-worktree.md`〈EnterWorktree mid-session 切換〉），檔案位置本身不足以推論是否需要此旗標。
+
+`commit` 帶 `--worktree` 時，該路徑須屬於票所在 repo（`get_ticket_state_root()`）的 worktree：從根 repo 以 `CLAUDE_PROJECT_DIR=<子 repo>` 執行，可提交子 repo 的 linked worktree，給根 repo 的 worktree 則拒絕。`commit-files` 沒有票，仍以 cwd 所屬 repo 判定。
 
 ### 與 append-log／complete auto-commit 的關係
 

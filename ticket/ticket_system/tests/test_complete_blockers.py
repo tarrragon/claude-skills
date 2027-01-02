@@ -44,7 +44,9 @@ def _git(root: Path, *args: str) -> None:
 @pytest.fixture
 def repo(tmp_path):
     root = tmp_path / "repo"
-    (root / ".claude").mkdir(parents=True)
+    (root / ".claude" / "skills").mkdir(parents=True)
+    # 實驗器材檢查以專案內的 ticket skill 執行 CLI
+    (root / ".claude" / "skills" / "ticket").symlink_to(SKILL_ROOT, target_is_directory=True)
     _git(root, "init", "-b", "main")
     _git(root, "commit", "--allow-empty", "-m", "init")
     return root

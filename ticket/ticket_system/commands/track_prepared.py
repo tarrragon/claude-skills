@@ -60,6 +60,7 @@ from ticket_system.lib.prepared_state import (
     STATE_OUTDATED,
     STATE_UNKNOWN,
     PreparedState,
+    analysis_digest,
     evaluate_prepared_state,
 )
 from ticket_system.lib.section_locator import find_section, mask_fenced_lines
@@ -75,7 +76,7 @@ from ticket_system.lib.version import get_active_versions
 
 COMMAND = "mark-prepared"
 DECISION_LOG_FILENAME = "cli-prepared-decisions.jsonl"
-PREPARED_KEYS = ("prepared_commit", "prepared_fingerprint")
+PREPARED_KEYS = ("prepared_commit", "prepared_fingerprint", "prepared_analysis")
 
 RESULT_WRITTEN = "written"
 RESULT_REJECTED = "rejected"
@@ -136,6 +137,8 @@ def _mark(ticket: Dict[str, Any], ticket_path: Path, args: argparse.Namespace) -
         ticket["prepared_commit"] = base
         ticket["prepared_fingerprint"] = compute_fingerprint(ticket, record_text)
         ticket["_body"] = _replace_section(ticket["_body"], section)
+        # 取寫入子節後的內容，與讀取時看到的內容一致
+        ticket["prepared_analysis"] = analysis_digest(ticket["_body"])
         commit_failed = _save_and_commit(ticket, ticket_path, args.ticket_id)
     _log_decision(args, result, problems, base, fingerprint_changed, exempted)
 

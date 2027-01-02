@@ -44,17 +44,25 @@ INSTRUCTION_WITHOUT_CONTEXT_BUNDLE = (
     "認領後票面若出現 Context Bundle，作為補充資料閱讀。"
 )
 
+# 所有收尾句共用的開頭。派發者可能在〈派發日誌〉保留部分條目（如合入後才能執行者），
+# 句內寫明不勾的條目不算衝突，代理人才不會停手上報。
+_CHECK_ACCEPTANCE_HEAD = (
+    "收尾：勾選已達成的驗收 "
+    "`ticket track set-acceptance {ticket_id} --check <編號> --as {agent_name}`"
+    "（〈派發日誌〉寫明不勾或由派發者勾的條目不勾，不算衝突）→"
+)
+
 # normal 變體收尾句（依 isolation 對表選用，不在 format 字串內寫條件分支）。
 # worktree：代理人收尾止於 ticket track commit 並回報 PM，complete 由 PM 於合併並驗證後執行。
 # {pre_commit} 為閘門逐檔檢查子句（GATE_CHECK_CLAUSE），無檢查時代入空字串，
 # 收尾句與加入本欄位前逐字相同。
 CLOSING_BY_ISOLATION = {
     "none": (
-        "收尾：`ticket track set-acceptance {ticket_id} --check <編號>` → 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
+        _CHECK_ACCEPTANCE_HEAD + " 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
         "Test Results → {pre_commit}commit → `ticket track complete {ticket_id} --as {agent_name}`。"
     ),
     "worktree": (
-        "收尾：`ticket track set-acceptance {ticket_id} --check <編號>` → 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
+        _CHECK_ACCEPTANCE_HEAD + " 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
         "Test Results → {pre_commit}`ticket track commit {ticket_id} -m \"<描述>\" --worktree <worktree 絕對路徑> -- <檔案>`"
         "（只提交產品檔；票面由主 repo CLI 寫入並自動提交，禁止複製或提交票面副本）。"
         "收尾到 ticket track commit 為止，回報 PM。"
@@ -64,19 +72,26 @@ CLOSING_BY_ISOLATION = {
 # --closing report 且非 worktree 時的收尾句：與 "none" 同到 commit，其後止於回報 PM。
 # worktree 變體本身已止於回報 PM，故不使用本常數。
 CLOSING_REPORT = (
-    "收尾：`ticket track set-acceptance {ticket_id} --check <編號>` → 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
+    _CHECK_ACCEPTANCE_HEAD + " 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
     "Test Results → {pre_commit}commit → 收尾到 commit 為止，回報 PM，不執行 complete。"
 )
 
 # where.files 非空但全為唯讀的票：沒有可提交的產出，收尾句不要求 commit。
 # "report" 用於止於回報 PM 的派發（--closing report 或 worktree 隔離）。
 _READONLY_CLOSING_HEAD = (
-    "收尾：`ticket track set-acceptance {ticket_id} --check <編號>` → 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
+    _CHECK_ACCEPTANCE_HEAD + " 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
     "Test Results → "
 )
 CLOSING_READONLY = {
     "complete": _READONLY_CLOSING_HEAD + "`ticket track complete {ticket_id} --as {agent_name}`。",
     "report": _READONLY_CLOSING_HEAD + "回報 PM，不執行 complete。",
+}
+
+# 提交政策為 pm 或 none 的寫入票：收尾句不要求 commit，與骨架末尾的政策行一致。
+CLOSING_NO_COMMIT = {
+    "pm": _READONLY_CLOSING_HEAD + "{pre_commit}回報 PM 變更檔案清單，由 PM 提交；不執行 commit 與 complete。",
+    "none_complete": _READONLY_CLOSING_HEAD + "不執行 commit → `ticket track complete {ticket_id} --as {agent_name}`。",
+    "none_report": _READONLY_CLOSING_HEAD + "回報 PM，不執行 commit 與 complete。",
 }
 
 # 有 --note 時接在讀票行尾（不加行）。
@@ -97,7 +112,7 @@ Ticket: {ticket_id}
 審查標的：`ticket track full {ticket_id}`
 審查視角：{review_perspective}
 裁決問題：{decision_question}
-回報格式：結論 + 理由 + 依據（每個數字與清單逐項標明量測／推論／建議值）+ 建議 ticket（不 claim/complete 本票，審查結果寫回派發者指定位置）。
+回報格式：結論 + 理由 + 依據（每個數字與清單逐項標明量測／用戶裁定／外部規格／推論／建議值）+ 建議 ticket（不 claim/complete 本票，審查結果寫回派發者指定位置）。
 發現 prompt 與 ticket/框架正本衝突，停手回報，不自行選邊。"""
 
 # 精準 staging 制式句（權威版全文）——與
@@ -183,16 +198,16 @@ hook 觸發與載入的證據寫在 Test Results：貼 hook-logs/ 日誌行引�
 
 
 # 結案前提前移（措辭對齊 agent-dispatch-template.md〈結案前提清單〉）：
-# IMP 於 Phase 4 留多視角審查證據；ANA 結案閘門必填項。各一行，守 PROMPT_LINE_LIMIT。
-IMP_MULTI_VIEW_LINE = (
-    "Phase 4 評估由本代理人單人完成並寫入 Solution；多視角審查由派發者執行，"
-    "`multi_view_status` 如實填（未做填 skipped 並附 reason）。"
+# IMP 由執行者單人做 Phase 4 評估；ANA 結案閘門必填項。各一行，守 PROMPT_LINE_LIMIT。
+IMP_PHASE4_LINE = (
+    "Phase 4 評估由本代理人單人完成並寫入 Solution："
+    "重構需要（是/否）、技術債務（發現/無）、程式碼品質、結論。"
 )
 ANA_CLOSING_GATE_LINE = (
     "結案閘門必填：Problem Analysis 不留 placeholder、Solution 平鋪 `multi_view_status`、"
     "Spawn 落地確認、`### 自檢結果`。"
 )
-_TYPE_LINE_BY_TICKET_TYPE = {"IMP": IMP_MULTI_VIEW_LINE, "ANA": ANA_CLOSING_GATE_LINE}
+_TYPE_LINE_BY_TICKET_TYPE = {"IMP": IMP_PHASE4_LINE,"ANA": ANA_CLOSING_GATE_LINE}
 
 # 含測試 acceptance 的 IMP 票加一行：修改產品碼前先實跑紅燈。
 # 推論出口限於環境無法執行並須寫明原因與命令；出口不設條件時，
@@ -382,7 +397,8 @@ def _build_skeleton_line_regex() -> "re.Pattern":
         *CLOSING_BY_ISOLATION.values(),
         CLOSING_REPORT,
         *CLOSING_READONLY.values(),
-        IMP_MULTI_VIEW_LINE,
+        *CLOSING_NO_COMMIT.values(),
+        IMP_PHASE4_LINE,
         ANA_CLOSING_GATE_LINE,
         RED_RUN_LINE,
         WORKTREE_SIBLING_TEST_LINE,
@@ -412,15 +428,52 @@ _SKELETON_LINE_REGEX = _build_skeleton_line_regex()
 
 
 def is_skeleton_line(line: str) -> bool:
-    """該行是否完全由 CLI 印出（空行視為骨架行）。"""
+    """該行是否完全由 CLI 印出（空行視為骨架行）。
+
+    子 repo 派發的行先去掉環境變數前綴，再把換過的字換回原詞後比對。
+    """
+    line = _ENV_PREFIX.sub("", line)
+    for original, replaced in _NESTED_WORDING:
+        line = line.replace(replaced, original)
     return not line or _SKELETON_LINE_REGEX.fullmatch(line) is not None
 
 
-def _closing_template(isolation: str, closing: str, read_only: bool) -> str:
-    """依隔離方式、收尾模式與唯讀與否選收尾句。"""
+# --- 巢狀子 repo 派發 ---------------------------------------------------------
+#
+# 命令帶環境變數前綴，才能從根 repo 照貼。派發守衛（lib/nested_repo_dispatch.py）
+# 把含「/」的詞當成認不出的路徑，故骨架內含「/」的敘述詞一併換掉。
+
+_ENV_PREFIX = re.compile(
+    r"""(?<=`)CLAUDE_PROJECT_DIR=(?:'[^']*'|"[^"]*"|[^\s'"`])+ (?=ticket track )"""
+)
+_NESTED_WORDING = (
+    ("ticket/框架正本", "ticket 或框架正本"),
+    ("Scope/criteria", "Scope or criteria"),
+    ("revert/reset/amend", "revert, reset or amend"),
+    ("不 claim/complete 本票", "不 claim 也不 complete 本票"),
+    ("（是/否）", "（是或否）"),
+    ("（發現/無）", "（發現或無）"),
+)
+
+
+def _with_env_prefix(text: str, env_prefix: str) -> str:
+    """子 repo 派發的骨架改寫；env_prefix 為空時原樣回傳。"""
+    if not env_prefix:
+        return text
+    for original, replaced in _NESTED_WORDING:
+        text = text.replace(original, replaced)
+    return text.replace("`ticket track ", f"`{env_prefix}ticket track ")
+
+
+def _closing_template(isolation: str, closing: str, read_only: bool, commit_policy: str) -> str:
+    """依唯讀與否、提交政策、隔離方式與收尾模式選收尾句（判定順序即程式順序）。"""
+    is_report = closing == "report" or isolation == "worktree"
     if read_only:
-        is_report = closing == "report" or isolation == "worktree"
         return CLOSING_READONLY["report" if is_report else "complete"]
+    if commit_policy == "pm":
+        return CLOSING_NO_COMMIT["pm"]
+    if commit_policy == "none":
+        return CLOSING_NO_COMMIT["none_report" if is_report else "none_complete"]
     if closing == "report" and isolation != "worktree":
         return CLOSING_REPORT
     return CLOSING_BY_ISOLATION.get(isolation, CLOSING_BY_ISOLATION["none"])
@@ -445,6 +498,7 @@ def build_skeleton(
     has_context_bundle: bool = True,
     has_note: bool = False,
     read_only: bool = False,
+    env_prefix: str = "",
 ) -> str:
     """依 `kind` 產生骨架文字（review 變體不含 claim/收尾協議）。
 
@@ -453,19 +507,20 @@ def build_skeleton(
     的即為 CLI 實際使用的組裝路徑，非重建物。
     """
     if kind == "review":
-        return SKELETON_TEMPLATE_REVIEW.format(
+        review = SKELETON_TEMPLATE_REVIEW.format(
             ticket_id=ticket_id,
             task_summary=task_summary,
             review_perspective=review_perspective,
             decision_question=decision_question,
         )
+        return _with_env_prefix(review, env_prefix)
 
     pre_commit = (
         GATE_CHECK_CLAUSE.format(commands="；".join(f"`{c}`" for c in gate_checks))
         if gate_checks else ""
     )
-    closing_template = _closing_template(isolation, closing, read_only)
-    if read_only and commit_policy == "agent":
+    closing_template = _closing_template(isolation, closing, read_only, commit_policy)
+    if read_only:
         commit_policy = "none"
     instruction = (
         INSTRUCTION_WITH_CONTEXT_BUNDLE
@@ -487,7 +542,7 @@ def build_skeleton(
     if type_line:
         skeleton = skeleton.replace(_RED_RUN_ANCHOR, f"{type_line}\n{_RED_RUN_ANCHOR}", 1)
 
-    if require_red_run:
+    if require_red_run and not read_only:
         skeleton = skeleton.replace(
             _RED_RUN_ANCHOR, f"{RED_RUN_LINE}\n{_RED_RUN_ANCHOR}", 1
         )
@@ -516,4 +571,4 @@ def build_skeleton(
     if touches_hook_scope:
         skeleton = f"{skeleton}\n\n{HOOK_TICKET_REMINDER}"
 
-    return skeleton
+    return _with_env_prefix(skeleton, env_prefix)

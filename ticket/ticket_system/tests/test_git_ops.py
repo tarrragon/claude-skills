@@ -22,6 +22,7 @@ cwd 切至 worktree 後呼叫 `_auto_commit_completion_files`（傳入路徑為�
 """
 
 import os
+import io
 import subprocess
 import threading
 import time
@@ -1118,6 +1119,66 @@ class TestStageAppendedBlobProjection:
         (repo / "log.txt").write_text("other\n", encoding="utf-8")
         self._commit(repo, "A", "lineA\n")
         assert self._head_text(repo) == "base\nlineA\n"
+
+
+class _CrlfStdinPopen(subprocess.Popen):
+    """模擬 Windows：文字模式的 stdin 把換行寫成 CRLF；位元組模式不變。"""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if isinstance(self.stdin, io.TextIOWrapper):
+            encoding, errors = self.stdin.encoding, self.stdin.errors
+            self.stdin = io.TextIOWrapper(
+                self.stdin.detach(), encoding=encoding, errors=errors,
+                newline="\r\n", write_through=True,
+            )
+
+    def communicate(self, input=None, timeout=None):
+        # POSIX 的 communicate 直接 encode 字串、不經 wrapper，故在此先寫入
+        if isinstance(input, str):
+            self.stdin.write(input)
+            self.stdin.close()
+            self.stdin = input = None
+        return super().communicate(input, timeout=timeout)
+
+
+class TestAppendedBlobUnderCrlfStdin:
+    """stdin 換行轉換不得進入追加行提交的 blob。"""
+
+    @pytest.fixture
+    def repo(self, tmp_path):
+        _run_git(tmp_path, "init", "-q")
+        _run_git(tmp_path, "config", "user.email", "t@example.com")
+        _run_git(tmp_path, "config", "user.name", "t")
+        (tmp_path / "log.txt").write_bytes(b"base\n")
+        (tmp_path / "wa.md").write_bytes(b"0\n")
+        _run_git(tmp_path, "add", "-A")
+        _run_git(tmp_path, "commit", "-q", "-m", "init")
+        return tmp_path
+
+    @pytest.mark.parametrize("lib_loadable", [True, False], ids=["lib", "fallback"])
+    def test_appended_blob_keeps_lf(self, repo, monkeypatch, capsys, lib_loadable):
+        if not lib_loadable:
+            monkeypatch.setattr(
+                "ticket_system.lib.claude_lib_loader.load_claude_lib", lambda name: None
+            )
+        (repo / "log.txt").write_bytes(b"base\nmine\n")
+        (repo / "wa.md").write_bytes(b"0\nx\n")
+        monkeypatch.setattr(subprocess, "Popen", _CrlfStdinPopen)
+
+        result = git_ops.commit_files_isolated(
+            [str(repo / "wa.md")], "m", cwd=str(repo),
+            append_lines={str(repo / "log.txt"): "mine\n"},
+        )
+
+        monkeypatch.undo()
+        assert result["status"] == "committed", result
+        blob = subprocess.run(
+            ["git", "cat-file", "blob", "HEAD:log.txt"],
+            cwd=str(repo), capture_output=True, check=True,
+        ).stdout
+        assert blob == b"base\nmine\n"
+        assert ("降級為備援實作" in capsys.readouterr().err) is not lib_loadable
 
 
 class TestAppendReplayFallback:

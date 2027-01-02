@@ -62,7 +62,7 @@ def _fake_subprocess_run(argv: list, **_kwargs) -> "subprocess.CompletedProcess[
     handoff-pending 這條真實資料源決定測試結果。"""
     if argv[:2] == ["git", "status"] or argv[:2] == ["git", "worktree"]:
         raise subprocess.CalledProcessError(128, argv)
-    if argv[:1] == ["ticket"]:
+    if argv[:1] == ["uv"] and "ticket" in argv:
         raise FileNotFoundError("ticket CLI not mocked in this test")
     raise AssertionError(f"unexpected subprocess.run call in test: {argv}")
 

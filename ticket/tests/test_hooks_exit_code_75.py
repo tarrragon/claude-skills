@@ -128,6 +128,7 @@ def test_reclaim_landing_report_message_by_append_log_rc(rc, must_contain, must_
 def test_dispatch_identity_bind_hook_set_who_rc(rc, expected_bound, tmp_path):
     """set-who 回 75 表示 who.current 已寫入、只是提交失敗，綁定須視為成功。"""
     hook = _load(_CLAUDE / "hooks" / "dispatch-identity-bind-hook.py", "dib_hook")
+    (tmp_path / ".claude" / "skills" / "ticket").mkdir(parents=True)
 
     def fake_run(cmd, **_kwargs):
         is_write = "set-who" in cmd

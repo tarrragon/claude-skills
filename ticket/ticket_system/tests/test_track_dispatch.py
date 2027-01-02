@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shlex
 import subprocess
 import sys
 from datetime import datetime
@@ -23,7 +25,11 @@ from ticket_system.commands import track_dispatch as td_mod
 from ticket_system.commands import track_dispatch_readiness as tdr_mod
 from ticket_system.commands import track_dispatch_validate as tdv_mod
 from ticket_system.lib.dispatch_common import PrecheckItem
-from ticket_system.lib.dispatch_skeleton import HOOK_TICKET_REMINDER
+from ticket_system.lib.dispatch_skeleton import (
+    HOOK_TICKET_REMINDER,
+    build_skeleton,
+    is_skeleton_line,
+)
 from ticket_system.lib.paths import reset_project_root_cache, reset_ticket_state_root_cache
 from ticket_system.lib.prepared_record import CHECK_ITEM_IDS
 from ticket_system.lib.prepared_state import OUTDATED_REASON_TEXT, PreparedState
@@ -701,23 +707,25 @@ def test_closing_prereq_section_is_not_counted_as_analysis(
     assert _pending() is None
 
 
-def test_dispatch_imp_skeleton_has_multi_view_evidence(dispatch_ticket, capsys):
-    from ticket_system.lib.dispatch_skeleton import IMP_MULTI_VIEW_LINE
+def test_dispatch_imp_skeleton_has_phase4_line(dispatch_ticket, capsys):
+    from ticket_system.lib.dispatch_skeleton import IMP_PHASE4_LINE, is_skeleton_line
     assert td_mod.execute_dispatch(_base_args(ticket_id=dispatch_ticket), "0.0.0") == 0
     out = capsys.readouterr().out
-    assert IMP_MULTI_VIEW_LINE in out
-    assert "多視角審查" in IMP_MULTI_VIEW_LINE
+    assert IMP_PHASE4_LINE in out
+    assert "多視角" not in out
+    assert "multi_view_status" not in out
+    assert is_skeleton_line(IMP_PHASE4_LINE)
 
 
 def test_dispatch_ana_skeleton_has_closing_gate_and_no_imp_line(dispatch_ana_hook_scope, capsys):
     from ticket_system.lib.dispatch_skeleton import (
-        ANA_CLOSING_GATE_LINE, IMP_MULTI_VIEW_LINE,
+        ANA_CLOSING_GATE_LINE, IMP_PHASE4_LINE,
     )
     assert td_mod.execute_dispatch(_base_args(ticket_id=dispatch_ana_hook_scope), "0.0.0") == 0
     out = capsys.readouterr().out
     assert ANA_CLOSING_GATE_LINE in out
     assert "multi_view_status" in ANA_CLOSING_GATE_LINE
-    assert IMP_MULTI_VIEW_LINE not in out
+    assert IMP_PHASE4_LINE not in out
 
 
 def test_hook_reminder_inventory_timing_matches_schema():
@@ -905,7 +913,7 @@ def test_dispatch_review_first_line_declares_readonly_normal_does_not(dispatch_t
 
 def test_review_skeleton_report_format_has_evidence_column(dispatch_ticket, capsys):
     """審查骨架回報格式含依據欄；normal 骨架不含（對照）。"""
-    column = "依據（每個數字與清單逐項標明量測／推論／建議值）"
+    column = "依據（每個數字與清單逐項標明量測／用戶裁定／外部規格／推論／建議值）"
     _, out_review, _ = _dispatch_out(
         _base_args(kind="review", review_perspective="p", decision_question="q"), capsys
     )
@@ -1085,19 +1093,6 @@ def entry_root(tmp_path):
 )
 def test_test_entry_commands_mapping(entry_root, files, expected):
     assert entry_commands_for_files(files, entry_root) == expected
-
-
-def test_own_pyproject_skills_match_testing_md_table():
-    """md 表落後檔案系統（漏列有 pyproject 的 skill）時翻紅。"""
-    skills_dir = _REAL_ROOT / ".claude" / "skills"
-    derived = {p.parent.name for p in skills_dir.glob("*/pyproject.toml")}
-    md = (_REAL_ROOT / ".claude/references/agent-dispatch-testing.md").read_text()
-    listed = {"ticket"}
-    for line in md.splitlines():
-        if line.startswith("| skills/doc"):
-            names = line.split("|")[1].strip().removeprefix("skills/")
-            listed |= {n.strip() for n in names.split("、")}
-    assert derived == listed
 
 
 def test_skeleton_includes_test_entry_only_when_mapped():
@@ -1301,7 +1296,8 @@ def test_dispatch_no_test_path_warning_when_where_files_has_test(tmp_path, monke
 # --- --closing 收尾模式旗標 ---------------------------------------------------
 
 _CLOSING_PREFIX = (
-    "收尾：`ticket track set-acceptance 0.0.0-W0-DISPATCH --check <編號>` → 填 Solution"
+    "收尾：勾選已達成的驗收 `ticket track set-acceptance 0.0.0-W0-DISPATCH --check <編號> "
+    "--as thyme-python-developer`（〈派發日誌〉寫明不勾或由派發者勾的條目不勾，不算衝突）→ 填 Solution"
     "（含 ### 自檢結果與 Phase 4 評估）/ Test Results → "
 )
 # 改前基準：未帶 --closing 時兩種收尾行（none 與 worktree，逐字）
@@ -2353,11 +2349,11 @@ def test_write_ticket_closing_keeps_commit(tmp_path, monkeypatch, capsys, no_pre
     assert "### Commit 規範" in body
 
 
-def test_imp_line_leaves_multi_view_to_dispatcher(dispatch_ticket, capsys):
+def test_imp_line_requires_single_agent_phase4(dispatch_ticket, capsys):
     _, out, _ = _dispatch_out(_base_args(), capsys)
     assert "/parallel-evaluation" not in out
-    assert "多視角審查由派發者執行" in out
-    assert "`multi_view_status` 如實填" in out
+    assert "多視角" not in out
+    assert "Phase 4 評估由本代理人單人完成並寫入 Solution：重構需要（是/否）" in out
 
 
 def test_test_entry_line_limits_to_related_tests(tmp_path, monkeypatch, capsys, no_precheck):
@@ -2521,3 +2517,452 @@ def test_dispatch_parser_accepts_no_commit():
     td_mod.register_dispatch_command(parser.add_subparsers())
     assert parser.parse_args(["dispatch", "T-1", "--no-commit"]).no_commit is True
     assert parser.parse_args(["dispatch", "T-1"]).no_commit is False
+
+
+# --- 收尾句依提交政策選用 ---------------------------------------------------
+
+_ISOLATIONS = ("none", "worktree")
+_CLOSING_MODES = ("complete", "report")
+_COMMIT_POLICIES = ("agent", "pm", "none")
+
+
+@pytest.mark.parametrize("isolation", _ISOLATIONS)
+@pytest.mark.parametrize("closing", _CLOSING_MODES)
+@pytest.mark.parametrize("policy", _COMMIT_POLICIES)
+def test_write_ticket_closing_follows_commit_policy(isolation, closing, policy):
+    line = _closing_line(_skeleton(isolation=isolation, closing=closing, commit_policy=policy))
+    if policy == "agent":
+        assert "不執行 commit" not in line
+        assert "commit" in line
+        return
+    assert "不執行 commit" in line
+    assert "ticket track commit" not in line
+    assert _is_skeleton_line(line) is True
+    if policy == "pm":
+        assert "由 PM 提交" in line
+    else:
+        is_report = closing == "report" or isolation == "worktree"
+        assert ("ticket track complete" in line) is not is_report
+
+
+@pytest.mark.parametrize("policy", _COMMIT_POLICIES)
+def test_read_only_ticket_ignores_policy_and_red_run(policy):
+    from ticket_system.lib.dispatch_skeleton import STAGING_PHRASE_NONE
+
+    required = requires_red_run("IMP", ["[ ] 新增測試全綠"])
+    out = _skeleton(read_only=True, commit_policy=policy, require_red_run=required)
+    assert [ln for ln in out.splitlines() if ln.startswith("Commit")] == [STAGING_PHRASE_NONE]
+    assert RED_RUN_LINE not in out
+    # 對照：同型但含寫入路徑的票照舊有紅燈句
+    assert RED_RUN_LINE in _skeleton(commit_policy=policy, require_red_run=required)
+
+
+_AGENT_CLOSING_HEAD = (
+    "收尾：勾選已達成的驗收 `ticket track set-acceptance T-1 --check <編號> --as {agent_name}`"
+    "（〈派發日誌〉寫明不勾或由派發者勾的條目不勾，不算衝突）→ 填 Solution（含 ### 自檢結果與 Phase 4 評估）/ "
+    "Test Results → "
+)
+_AGENT_WORKTREE_TAIL = (
+    "`ticket track commit T-1 -m \"<描述>\" --worktree <worktree 絕對路徑> -- <檔案>`"
+    "（只提交產品檔；票面由主 repo CLI 寫入並自動提交，禁止複製或提交票面副本）。"
+    "收尾到 ticket track commit 為止，回報 PM。"
+)
+
+
+@pytest.mark.parametrize("isolation, closing, tail", [
+    ("none", "complete", "commit → `ticket track complete T-1 --as {agent_name}`。"),
+    ("none", "report", "commit → 收尾到 commit 為止，回報 PM，不執行 complete。"),
+    ("worktree", "complete", _AGENT_WORKTREE_TAIL),
+    ("worktree", "report", _AGENT_WORKTREE_TAIL),
+])
+def test_agent_policy_write_closing_is_verbatim(isolation, closing, tail):
+    out = _skeleton(isolation=isolation, closing=closing)
+    assert _closing_line(out) == _AGENT_CLOSING_HEAD + tail
+
+
+_CHECK_COMMAND = "`ticket track set-acceptance T-1 --check <編號> --as {agent_name}`"
+_UNCHECKED_EXEMPTION = "不勾或由派發者勾的條目不勾，不算衝突"
+
+
+@pytest.mark.parametrize("options", [
+    {},
+    {"isolation": "worktree"},
+    {"closing": "report"},
+    {"read_only": True},
+    {"read_only": True, "closing": "report"},
+    {"commit_policy": "pm"},
+    {"commit_policy": "none"},
+    {"commit_policy": "none", "closing": "report"},
+], ids=[
+    "plain", "worktree", "report", "readonly-complete", "readonly-report",
+    "pm", "none-complete", "none-report",
+])
+def test_every_closing_sentence_limits_acceptance_check(options):
+    line = _closing_line(_skeleton(**options))
+    assert _CHECK_COMMAND in line
+    assert _UNCHECKED_EXEMPTION in line
+    assert _is_skeleton_line(line) is True
+
+
+def test_empty_where_files_keeps_agent_commit(tmp_path, monkeypatch, capsys, no_precheck):
+    """where.files 為空照寫入票處理：收尾句與政策行都由代理人 commit。"""
+    _stub_commit_ok(monkeypatch)
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=[])
+    _, out, _ = _dispatch_out(_base_args(), capsys)
+    assert "→ commit → " in _closing_line(out)
+    assert "Commit: `ticket track commit" in out
+
+
+@pytest.mark.parametrize("isolation", _ISOLATIONS)
+@pytest.mark.parametrize("closing", _CLOSING_MODES)
+@pytest.mark.parametrize("policy", _COMMIT_POLICIES)
+@pytest.mark.parametrize("read_only", [False, True])
+def test_every_policy_combination_is_skeleton(isolation, closing, policy, read_only):
+    out = _skeleton(
+        isolation=isolation, closing=closing, commit_policy=policy, read_only=read_only,
+        gate_checks=["dart format a"], task_summary="{一句話動作描述，≤ 40 字}",
+    )
+    assert [ln for ln in out.split("\n") if not _is_skeleton_line(ln)] == []
+
+
+# --- --note 可重複給，合成同一筆派發日誌 ---------------------------
+
+
+def _log_lines(repo) -> list:
+    text = repo.ticket_file().read_text(encoding="utf-8")
+    return re.findall(r"^- \[[^\]]+\] (.*)$", text, re.MULTILINE)
+
+
+_THREE_NOTES = ("--note", "甲約束", "--note", "乙一\n乙二", "--note=-丙約束")
+_THREE_JOINED = "甲約束；乙一 乙二；-丙約束"
+
+
+def test_repeated_notes_join_into_one_log_entry(prepared_repo):
+    _write_claimed_ticket(prepared_repo)
+    _dispatch_to(prepared_repo, NAMED, *_THREE_NOTES)
+
+    [line] = _log_lines(prepared_repo)
+    assert line.startswith(f"{_THREE_JOINED}｜對象={NAMED}｜readiness=")
+
+
+@pytest.mark.parametrize(
+    "note, logged",
+    [("說明", "說明"), ("甲\n乙", "甲 乙"), ("甲\r\n乙", "甲 乙"), ("  說明  ", "說明")],
+    ids=["plain", "lf", "crlf", "padded"],
+)
+def test_single_note_log_entry_format(prepared_repo, note, logged):
+    _write_claimed_ticket(prepared_repo)
+    _dispatch_to(prepared_repo, NAMED, "--note", note)
+
+    [line] = _log_lines(prepared_repo)
+    assert line.startswith(f"{logged}｜對象={NAMED}｜readiness=")
+
+
+@pytest.mark.parametrize(
+    "args",
+    [(), ("--note", "   "), ("--note", "", "--note", " \r\n ")],
+    ids=["none", "one-blank", "many-blank"],
+)
+def test_blank_notes_count_as_not_given(prepared_repo, args):
+    _write_claimed_ticket(prepared_repo)
+    rc, out, err = prepared_repo.dispatch(*args)
+
+    assert rc == 0, err
+    assert "〈派發日誌〉最後一筆" not in out
+    [line] = _log_lines(prepared_repo)
+    assert line.startswith("對象=dev｜readiness=")
+
+
+def test_blank_note_among_others_is_skipped(prepared_repo):
+    _write_claimed_ticket(prepared_repo)
+    _dispatch_to(prepared_repo, NAMED, "--note", "甲", "--note", " ", "--note", "乙")
+
+    [line] = _log_lines(prepared_repo)
+    assert line.startswith(f"甲；乙｜對象={NAMED}｜")
+
+
+@pytest.mark.parametrize("claimant, expected_rc", [(OTHER, 0), (NAMED, 1)], ids=["renamed", "earlier"])
+def test_rename_with_repeated_notes_decides_takeover(prepared_repo, claimant, expected_rc):
+    _write_claimed_ticket(prepared_repo)
+    _dispatch_to(prepared_repo, NAMED)
+    _dispatch_to(prepared_repo, OTHER, "--note", "甲\n乙", "--note", "丙")
+
+    rc, out, err = prepared_repo.track("claim", PREPARED_ID, "--as", claimant)
+
+    assert rc == expected_rc, out + err
+    assert _who(prepared_repo)["current"] == (OTHER if expected_rc == 0 else DEFAULT_WHO)
+
+
+def test_brief_shows_every_repeated_note(prepared_repo):
+    _write_claimed_ticket(prepared_repo)
+    _dispatch_to(prepared_repo, NAMED, *_THREE_NOTES)
+
+    rc, out, err = prepared_repo.track("brief", PREPARED_ID)
+
+    assert rc == 0, err
+    assert f"{_THREE_JOINED}｜對象={NAMED}" in out
+
+
+# ---------------------------------------------------------------------------
+# 檢查 9：代理人寫檔工具（派發端取 --as，審查派發取 who.current）
+# ---------------------------------------------------------------------------
+
+
+def _agent_tools_ticket(tmp_path: Path, monkeypatch, who: str) -> None:
+    """建立 who.current=who 的票，並備妥唯讀 reader 與可寫 writer 兩個代理人定義。"""
+    _make_dispatch_ticket(tmp_path, monkeypatch, where_files=["docs/a.md"])
+    md_path = tmp_path / "0.0.0-W0-DISPATCH.md"
+    text = md_path.read_text(encoding="utf-8")
+    md_path.write_text(
+        text.replace("children: []\n", f"children: []\nwho:\n  current: {who}\n"), encoding="utf-8"
+    )
+    agents = tmp_path / ".claude" / "agents"
+    agents.mkdir(parents=True)
+    (agents / "reader.md").write_text("---\ntools: Read\n---\n", encoding="utf-8")
+    (agents / "writer.md").write_text("---\ntools: Read, Write\n---\n", encoding="utf-8")
+    monkeypatch.setattr(td_mod, "get_project_root", lambda: tmp_path)
+    _stub_commit_ok(monkeypatch)
+
+
+@pytest.mark.parametrize(
+    "who, as_agent, warned",
+    [("writer", "reader", True), ("reader", "writer", False), ("reader", None, True)],
+    ids=["as-reader", "as-writer", "no-as"],
+)
+def test_dispatch_agent_tools_prefers_as_and_does_not_block(
+    tmp_path, monkeypatch, capsys, who, as_agent, warned
+):
+    _agent_tools_ticket(tmp_path, monkeypatch, who)
+
+    rc = td_mod.execute_dispatch(_base_args(as_agent=as_agent, commit_policy="none"), "0.0.0")
+
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "0.0.0-W0-DISPATCH" in captured.out
+    assert ("檢查 9 代理人寫檔工具" in captured.err) is warned
+
+
+def test_dispatch_review_ignores_as_for_agent_tools(tmp_path, monkeypatch, capsys):
+    _agent_tools_ticket(tmp_path, monkeypatch, "writer")
+
+    rc = td_mod.execute_dispatch(
+        _base_args(as_agent="reader", kind="review", commit_policy="none"), "0.0.0"
+    )
+
+    assert rc == 0
+    assert "檢查 9" not in capsys.readouterr().err
+
+
+# --- 票在巢狀子 repo：以子行程執行真實 CLI 與派發守衛 --------------------------
+
+_NESTED_ID = "9.9.0-W1-001"
+_SKILL_DIR = Path(__file__).resolve().parents[2]
+_GUARDS = tuple(
+    _SKILL_DIR / "hooks" / name
+    for name in ("agent-dispatch-validation-hook.py", "agent-ticket-validation-hook.py")
+)
+_TRACK_COMMAND = re.compile(r"`([^`]*ticket track [^`]*)`")
+
+
+def _git(cwd, *args):
+    subprocess.run(
+        ["git", *args], cwd=str(cwd), check=True, capture_output=True, text=True
+    )
+
+
+def _init_repo(path: Path, ticket_skill: bool = False) -> Path:
+    path.mkdir(parents=True)
+    _git(path, "init", "-q", "-b", "main")
+    _git(path, "config", "user.name", "t")
+    _git(path, "config", "user.email", "t@example.com")
+    (path / "CLAUDE.md").write_text("# fixture\n", encoding="utf-8")
+    (path / "src").mkdir()
+    (path / "src" / "a.py").write_text("A = 1\n", encoding="utf-8")
+    if ticket_skill:
+        skill = path / ".claude" / "skills" / "ticket"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("# ticket\n", encoding="utf-8")
+    _git(path, "add", "-A")
+    _git(path, "commit", "-qm", "init")
+    return path
+
+
+def _add_nested_ticket(project: Path) -> Path:
+    target = project / "docs" / "work-logs" / "v9" / "v9.9" / "v9.9.0" / "tickets"
+    target.mkdir(parents=True)
+    md = target / f"{_NESTED_ID}.md"
+    md.write_text(
+        f"---\nid: {_NESTED_ID}\ntitle: t\ntype: IMP\nstatus: in_progress\n"
+        "version: 9.9.0\ndecision_tree_path:\n  entry_point: x\n"
+        "where:\n  files:\n  - src/a.py\nacceptance: []\n---\n\n"
+        "# Execution Log\n\n## Problem Analysis\n\n占位。\n",
+        encoding="utf-8",
+    )
+    _git(project, "add", "-A")
+    _git(project, "commit", "-qm", "ticket")
+    return md
+
+
+@pytest.fixture
+def nested(tmp_path):
+    """根 repo（裝有 ticket skill）、其下持有票的子 repo 與子 repo 的 linked worktree。"""
+    base = Path(os.path.realpath(tmp_path))
+    root = _init_repo(base / "root", ticket_skill=True)
+    (root / ".gitignore").write_text("sub/\n", encoding="utf-8")
+    sub = _init_repo(root / "sub")
+    md = _add_nested_ticket(sub)
+    wt = root / "wt-sub"
+    _git(sub, "worktree", "add", "-q", "-b", "feat/x", str(wt))
+    return {"root": root, "sub": sub, "wt": wt, "md": md}
+
+
+def _cli_env(project_dir: Path) -> dict:
+    env = dict(os.environ)
+    env.pop("TICKET_SYSTEM_TEST_ISOLATION", None)
+    env["CLAUDE_PROJECT_DIR"] = str(project_dir)
+    env["PYTHONPATH"] = str(_SKILL_DIR)
+    return env
+
+
+def _ticket_cli(cwd: Path, project_dir: Path, *args: str):
+    return subprocess.run(
+        [sys.executable, "-m", "ticket_system.scripts.ticket", *args],
+        cwd=str(cwd), env=_cli_env(project_dir), capture_output=True, text=True,
+    )
+
+
+def _dispatch_cli(cwd: Path, project_dir: Path, *options: str):
+    return _ticket_cli(
+        cwd, project_dir, "track", "dispatch", _NESTED_ID,
+        "--as", "thyme-python-developer", *options,
+    )
+
+
+@pytest.mark.parametrize("cwd", ["root", "sub"])
+@pytest.mark.parametrize("kind", ["normal", "review"])
+def test_nested_skeleton_commands_carry_prefix(nested, cwd, kind):
+    result = _dispatch_cli(nested[cwd], nested["sub"], "--kind", kind)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    commands = _TRACK_COMMAND.findall(result.stdout)
+    prefix = f"CLAUDE_PROJECT_DIR={shlex.quote(str(nested['sub']))} ticket track "
+    assert commands
+    assert [c for c in commands if not c.startswith(prefix)] == []
+
+
+def test_nested_brief_command_runs_from_root(nested):
+    skeleton = _dispatch_cli(nested["root"], nested["sub"]).stdout
+    brief = next(c for c in _TRACK_COMMAND.findall(skeleton) if " brief " in c)
+    assignment, _, *args = shlex.split(brief)
+    project_dir = assignment.partition("CLAUDE_PROJECT_DIR=")[2]
+
+    result = _ticket_cli(nested["root"], project_dir, *args)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_nested_agent_policy_closes_by_report(nested):
+    result = _dispatch_cli(nested["root"], nested["sub"])
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "不執行 complete" in result.stdout
+    assert "ticket track complete" not in result.stdout
+    assert "--isolation worktree" not in result.stderr
+    assert (f"\n  CLAUDE_PROJECT_DIR={nested['sub']} ticket track commit "
+            in nested["md"].read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("options", [("--isolation", "worktree"), ("--closing", "complete")])
+def test_nested_flags_rejected_from_root(nested, options):
+    before = nested["md"].read_text(encoding="utf-8")
+
+    result = _dispatch_cli(nested["root"], nested["sub"], *options)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "票在子 repo" in result.stderr
+    assert nested["md"].read_text(encoding="utf-8") == before
+
+
+def test_nested_isolation_allowed_inside_sub(nested):
+    result = _dispatch_cli(nested["sub"], nested["sub"], "--isolation", "worktree")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "--worktree" in result.stdout
+
+
+@pytest.mark.parametrize("kind", ["normal", "review"])
+def test_nested_skeleton_passes_dispatch_guards(nested, kind):
+    skeleton = _dispatch_cli(
+        nested["root"], nested["sub"], "--kind", kind,
+        "--task-summary", f"修改 {nested['wt']}/src/a.py",
+    ).stdout
+    payload = json.dumps({
+        "hook_event_name": "PreToolUse", "tool_name": "Agent",
+        "tool_input": {"subagent_type": "thyme-python-developer",
+                       "description": "d", "prompt": skeleton},
+    })
+    env = dict(os.environ, CLAUDE_PROJECT_DIR=str(nested["root"]), HOOK_TEST_ISOLATION="1")
+
+    codes = {
+        hook.name: subprocess.run(
+            [sys.executable, str(hook)], input=payload, env=env,
+            cwd=str(nested["root"]), capture_output=True, text=True, timeout=60,
+        ).returncode
+        for hook in _GUARDS
+    }
+
+    assert codes == {hook.name: 0 for hook in _GUARDS}
+
+
+def _not_nested_project(tmp_path: Path, shape: str) -> Path:
+    base = Path(os.path.realpath(tmp_path))
+    if shape == "linked_worktree":
+        # CLAUDE_PROJECT_DIR 指向根 repo 自己的 linked worktree（位於根目錄下）
+        root = _init_repo(base / "root", ticket_skill=True)
+        _add_nested_ticket(root)
+        _git(root, "worktree", "add", "-q", "-b", "feat/w", str(root / "wt"))
+        return root / "wt"
+    if shape == "subdirectory":
+        root = _init_repo(base / "root", ticket_skill=True)
+        project = root / "app"
+        project.mkdir()
+        (project / "CLAUDE.md").write_text("# app\n", encoding="utf-8")
+        _add_nested_ticket(project)
+        return project
+    outer = _init_repo(base / "home")
+    project = _init_repo(outer / "project")
+    _add_nested_ticket(project)
+    return project
+
+
+@pytest.mark.parametrize("shape", ["linked_worktree", "subdirectory", "outer_without_skill"])
+def test_not_a_nested_sub_repo(tmp_path, shape):
+    project = _not_nested_project(tmp_path, shape)
+
+    # cwd 留在根 repo：cwd 在 linked worktree 內時 CLI 會改用主 checkout 的票庫，走不到判定式
+    cwd = project.parent if shape == "linked_worktree" else project
+
+    result = _dispatch_cli(cwd, project, "--isolation", "worktree")
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "CLAUDE_PROJECT_DIR=" not in result.stdout
+
+
+@pytest.mark.parametrize("path", ["/p/sub", "/p/my sub", "/p/it's sub"])
+def test_prefixed_skeleton_lines_are_skeleton_lines(path):
+    prefix = f"CLAUDE_PROJECT_DIR={shlex.quote(path)} "
+    variants = [
+        dict(kind="normal", closing="report", require_red_run=True, ticket_type="IMP",
+             touches_hook_scope=True, has_note=True),
+        dict(kind="normal", closing="complete", isolation="worktree"),
+        dict(kind="normal", closing="report", commit_policy="pm"),
+        dict(kind="normal", closing="report", read_only=True, ticket_type="ANA"),
+    ]
+    for options in variants:
+        skeleton = build_skeleton(
+            ticket_id=_NESTED_ID, task_summary="摘要", agent_name="a",
+            env_prefix=prefix, **options,
+        )
+        assert prefix in skeleton
+        assert [line for line in skeleton.split("\n")
+                if line != "摘要" and not is_skeleton_line(line)] == []

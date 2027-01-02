@@ -25,14 +25,14 @@ ticket track dispatch <ticket_id> --as <agent_name> --dry-run   # 只看骨架�
 | Flag | 預設 | 說明 |
 |------|------|------|
 | `--as` | 無 | 派發對象 agent 名稱，代入骨架 claim/complete 的 `--as` |
-| `--note` | 無 | 派發瞬間的暫態約束/步驟，帶時間戳寫入票的「派發日誌」子章節（`## Problem Analysis` 下 `### 派發日誌`）；**不進 Context Bundle**。帶本旗標時 normal 骨架的讀票行尾指向〈派發日誌〉最後一筆（不加行） |
+| `--note` | 無 | 派發瞬間的暫態約束/步驟，可重複給，依給定順序以「；」合成同一筆（每則壓成單行並去頭尾空白，空值略過），帶時間戳寫入票的「派發日誌」子章節（`## Problem Analysis` 下 `### 派發日誌`）；**不進 Context Bundle**。帶本旗標時 normal 骨架的讀票行尾指向〈派發日誌〉最後一筆（不加行） |
 | `--kind` | `normal` | `normal`（含 claim/收尾協議完整骨架）／`review`（審查派發，不含 claim/收尾） |
 | `--task-summary` | 無 | 一句話動作描述（≤ 40 字），代入骨架任務段 |
 | `--review-perspective` | 無 | `--kind review` 專用：審查視角 |
 | `--decision-question` | 無 | `--kind review` 專用：裁決問題 |
-| `--commit-policy` | `agent` | `agent`（骨架嵌入精準 staging 制式句權威版全文，冪等寫入**票面 body**的「Commit 規範」子章節，非本檔章節）／`pm`（PM 統一 commit，agent 不執行）／`none`（本次派發不涉及 commit） |
-| `--isolation` | 無 | `worktree`（normal 骨架收尾句為 `ticket track commit <id> -m "..." --worktree <路徑> -- <檔案>`，只提交產品檔，收尾到 commit 為止並回報 PM；不含 complete 與 finish，complete 由 PM 於合併後在主 checkout 執行，權威為 `CLOSING_BY_ISOLATION`）／`none`（收尾 `complete`，與不帶逐字相同）。未帶且 where.files 寫入路徑含非豁免路徑（逐一以 `branch-verify-hook.py` 的 `is_exempt_path_on_protected_branch` 判定，`.claude/lib`、`hooks`、`skills` 的 `.py` 需要隔離；判定載入失敗時視為全部需要隔離）時 stderr 印 WARNING、照常輸出、exit 0；帶任一值視為 PM 已明示，不警告。where.files 全為 `::read` 時，各隔離值的收尾句都不含 commit，也不寫 Commit 規範子節。判準見 `.claude/pm-rules/parallel-dispatch.md`〈派發位置判準（強制）〉 |
-| `--closing` | 無 | 收尾模式。`complete`（代理人執行 `ticket track complete`）／`report`（normal 骨架收尾句止於 commit 並回報 PM，不含 `ticket track complete`，complete 由 PM 於合併後執行，權威為 `CLOSING_REPORT`）。未帶時照 `--isolation` 的既有收尾，骨架逐字不變；`complete` 與未帶相同；`report` 配 `--isolation worktree` 與只帶 worktree 逐字相同；`complete` 配 `--isolation worktree` 以結束碼 1 拒絕（stderr 說明「不能併用」，不寫票面、不輸出骨架）；`--kind review` 無作用 |
+| `--commit-policy` | `agent` | `agent`（骨架嵌入精準 staging 制式句權威版全文，冪等寫入**票面 body**的「Commit 規範」子章節，非本檔章節）／`pm`（PM 統一 commit，agent 不執行）／`none`（本次派發不涉及 commit）。寫入票的收尾句依政策選用：`agent` 用 `CLOSING_BY_ISOLATION`／`CLOSING_REPORT`（含 commit）；`pm` 用 `CLOSING_NO_COMMIT` 的 `pm`（回報 PM 變更檔案清單、由 PM 提交，不分隔離與收尾模式）；`none` 用 `none_report`（`--closing report` 或 `--isolation worktree`）或 `none_complete`（其他）。唯讀票（where.files 全為 `::read`）一律視為 `none`，收尾句用 `CLOSING_READONLY` |
+| `--isolation` | 無 | `worktree`（normal 骨架收尾句為 `ticket track commit <id> -m "..." --worktree <路徑> -- <檔案>`，只提交產品檔，收尾到 commit 為止並回報 PM；不含 complete 與 finish，complete 由 PM 於合併後在主 checkout 執行，權威為 `CLOSING_BY_ISOLATION`）／`none`（收尾 `complete`，與不帶逐字相同）。未帶且 where.files 寫入路徑含非豁免路徑（逐一以 `branch-verify-hook.py` 的 `is_exempt_path_on_protected_branch` 判定，`.claude/lib`、`hooks`、`skills` 的 `.py` 需要隔離；判定載入失敗時視為全部需要隔離）時 stderr 印 WARNING、照常輸出、exit 0；帶任一值視為 PM 已明示，不警告。where.files 全為 `::read` 時，各隔離值的收尾句都不含 commit，也不寫 Commit 規範子節。判準見 `.claude/pm-rules/parallel-dispatch.md`〈派發位置判準（強制）〉。以上收尾句適用政策 agent；政策 pm、none 改用 `CLOSING_NO_COMMIT`，不含 commit。票在巢狀子 repo（票庫在另一個裝有 ticket skill 的 git repo 目錄下）時：未帶即視為 `none`、不印 WARNING；cwd 不在該子 repo 內而帶 `worktree` 時以結束碼 1 拒絕，不寫票面（隔離工作樹會建在根 repo）；cwd 在該子 repo 內時照旗標執行。 |
+| `--closing` | 無 | 收尾模式。`complete`（代理人執行 `ticket track complete`）／`report`（normal 骨架收尾句止於 commit 並回報 PM，不含 `ticket track complete`，complete 由 PM 於合併後執行，權威為 `CLOSING_REPORT`）。未帶時照 `--isolation` 的既有收尾，骨架逐字不變；`complete` 與未帶相同；`report` 配 `--isolation worktree` 與只帶 worktree 逐字相同；`complete` 配 `--isolation worktree` 以結束碼 1 拒絕（stderr 說明「不能併用」，不寫票面、不輸出骨架）；`--kind review` 無作用。以上收尾句適用政策 agent；政策 pm、none 改用 `CLOSING_NO_COMMIT`，不含 commit。票在巢狀子 repo 時：未帶即視為 `report`；cwd 不在該子 repo 內而帶 `complete` 時以結束碼 1 拒絕，不寫票面。骨架內每個 `ticket track` 命令（含 `--kind review`）與票面 Commit 規範的提交命令都帶 `CLAUDE_PROJECT_DIR=<子 repo>` 前綴，可從根 repo 照貼；骨架內含「/」的敘述詞換成不含「/」的寫法，派發守衛才不會當成認不出的路徑。 |
 | `--dry-run` | 關閉 | 只輸出骨架，不寫入票面（不落 `--note`、不冪等寫入「Commit 規範」與「結案前提」子節、不呼叫派發前檢查）；輸出首行加浮水印 `[DRY-RUN 未落票]`；預設行為（非 dry-run）不變 |
 | `--no-commit` | 關閉 | 照常寫入票面但不提交（派發改寫 hook 使用；寫入內容隨代理人 `claim` 一併提交）。hook 內提交會讓目標票與 origin/main 不同步，使 worktree 派發被 `worktree-commit-before-dispatch-hook` 擋下 |
 | `--version` | 無 | 指定版本（預設自動偵測 active 版本） |
@@ -64,6 +64,8 @@ ticket track dispatch <ticket_id> --as <agent_name> --dry-run   # 只看骨架�
 | `## 任務` 下一行的手寫文字 | `--task-summary`（沒有時帶固定句「依票面 what 執行；〈派發日誌〉有內容時一併照最後一筆」） |
 | 與重新產生的骨架不同的行（預覽失敗時為整份原文；未填寫的任務摘要佔位行兩種情況都不存） | `--note`，各行以「；」相接 |
 
+通知的意思：有保留內容時，骨架的讀票行會附「本次派發的約束見〈派發日誌〉最後一筆」，`ticket track brief` 也會印出那一筆，不必另外傳訊。
+
 失敗處理：接手後命令結束碼非 0、輸出不是骨架、逾時（預覽與正式寫入各 25 秒，註冊逾時 60 秒）或 hook 例外，一律以結束碼 2 擋下，派發沒有送出。預覽失敗例外，只會改為保留整份原文並繼續。擋下後〈派發日誌〉可能已寫入這次的內容：
 
 1. 看最後一筆：`ticket track log <票號> --section "Problem Analysis"`
@@ -91,6 +93,7 @@ normal 骨架會讀 checkout 根的 `.claude/project-integration/merge-gate.yaml
 - Why：這類套件只對本次改動檔執行，結果完全由代理人自己的改動決定，提交前在本機即可重現；不轉成本機要求，紅燈要到合併閘門才出現，多佔一輪閘門名額
 - 併入既有收尾句而不新增行：骨架最長組合已達 PM 填寫空間的上限（守衛見 `test_agent_prompt_length_guard_hook.py`）
 - 不產生命令的情形：宣告不存在、無 `changed_files` 套件、where.files 無命中。此時骨架與未加此功能前逐字相同。全套件型套件（無 `changed_files`）刻意不產生命令，因為命令不帶路徑會跑全套件，與「代理人只跑相關測試檔」的分工衝突
+- 政策 none 的寫入票與唯讀票：收尾句不含逐檔檢查；政策 pm 照舊併入，排在回報 PM 之前。
 - 宣告無法解析時，stderr 印 `[WARNING]`，骨架照常輸出（不含逐檔檢查），exit 0
 - 權威：`GATE_CHECK_CLAUSE`、`gate_check_commands`；範圍判定以 worktree skill 的 `merge_gate.py` 為準
 
@@ -277,7 +280,7 @@ ticket track dispatch-readiness <ticket_id>
 > 多個職責被合併寫成單一 acceptance（低估），也會偏離真值。CLI 僅作近似訊號，
 > 出現 WARN 時 PM 應手動覆核 acceptance 是否反映真實職責數，再決定是否拆分。
 
-### 檢查 4-8（票面與寫入集的一致性）
+### 檢查 4-9（票面與寫入集的一致性）
 
 | 檢查 | 命中條件 | 命中時的級別 |
 |------|---------|------------|
@@ -288,6 +291,7 @@ ticket track dispatch-readiness <ticket_id>
 | 7. where.files 寫入宣告 | IMP 票沒有寫入路徑（空、只有「待定義」，或全部帶 `::read`） | FAIL |
 | | ANA 票沒有 `::write` 宣告。只寫票面時不受影響；要提交檔案時 `ticket track commit` 會拒絕 | INFO |
 | 8. 目錄級寫入宣告 | 寫入集含目錄（結尾 `/` 或既有目錄），與 `dispatch` 的硬擋使用同一判準；帶 `::read` 者不算 | FAIL |
+| 9. 代理人寫檔工具 | 寫入集不是空的，而代理人定義檔（`.claude/agents/<代理人>.md`）的 `tools` 欄沒有 `Edit`、`Write`、`MultiEdit`、`*` 任一；只有 `mcp__serena__*` 寫入工具也算沒有。代理人取 `dispatch --as`，沒有時取 `who.current`；`dispatch --kind review` 一律取 `who.current`。沒有指定代理人、沒有定義檔、定義檔無法解析，或沒有 `tools` 欄（繼承全部工具）時通過 | WARN |
 
 > **比對前先去佔位**：檢查 4、6 比對 acceptance 前，去掉 `<待填` 之後的文字，
 > hook 驗收模板內的參考路徑與字樣不會被當成本票的產出需求。
@@ -295,7 +299,7 @@ ticket track dispatch-readiness <ticket_id>
 > **啟發式的邊界**：檢查 4、5、6 未命中不代表沒有矛盾，關鍵詞也可能出現在
 > 非測試語境，所以上限為 WARN，由 PM 覆核。
 >
-> **讀取範圍**：閾值 2 與檢查 4、8 只看寫入集；檢查 5、6 看 `where.files` 全部條目，
+> **讀取範圍**：閾值 2 與檢查 4、8、9 只看寫入集；檢查 5、6 看 `where.files` 全部條目，
 > 比對前剝除 `::read`／`::write` 後綴。檢查 7 只檢查 IMP 與 ANA，其他 type 一律通過。後綴語法與目錄型宣告見
 > `field-semantics.md`〈where.files 宣告語意〉。
 
@@ -304,7 +308,7 @@ ticket track dispatch-readiness <ticket_id>
 | code | 意義 |
 |------|------|
 | 0 | 沒有 FAIL 或 WARN（可能有 INFO） |
-| 1 | 軟性警告：閾值 1-3 超過軟上限，或檢查 4、5、6 為 WARN |
+| 1 | 軟性警告：閾值 1-3 超過軟上限，或檢查 4、5、6、9 為 WARN |
 | 2 | 照票執行會被下游拒絕（檢查 7 的 IMP 分支、檢查 8），或票不存在、無法解析 |
 
 **重要**：本命令 exit code 語意**不與** `dispatch-check`（exit
@@ -327,6 +331,7 @@ ticket track dispatch-readiness <ticket_id>
 | 檢查 4 | 把要新增或修改的測試檔、樣式涵蓋的檔案列入 `where.files`；本票確實不動測試時照常派發 |
 | 檢查 5 | 核對路徑是否寫錯或已搬移，修正 `where.files` |
 | 檢查 6 | 本票要改該檔時列入 `where.files`；只是參考時加 `::read` 或改寫 acceptance |
+| 檢查 9 | 改派有寫檔工具的代理人；代理人只讀的檔加 `::read`；派發本來就是唯讀（例如紅燈歸因）時照常派發 |
 
 ### 設計約束
 
@@ -359,6 +364,7 @@ dispatch-readiness <ticket_id>:
   [PASS] 檢查 6 acceptance 提及路徑涵蓋性（啟發式）: acceptance 未偵測到路徑樣式 token
   [PASS] 檢查 7 where.files 寫入宣告（強制）: IMP 票已宣告 2 個寫入路徑
   [PASS] 檢查 8 目錄級寫入宣告（強制）: 寫入集無目錄級宣告
+  [PASS] 檢查 9 代理人寫檔工具: thyme-python-developer 有寫檔工具
 [WARN] 軟性警告：閾值 1 功能職責數（acceptance 近似）
 ```
 
@@ -376,7 +382,7 @@ dispatch-readiness <ticket_id>:
 
 ## track mark-prepared 子命令
 
-驗證實作票的核對紀錄，再確認派發前置檢查的 fail 項都已逐項豁免，全部通過才把備妥狀態寫進票面。它是備妥狀態的唯一寫入者，不手改 `prepared_commit`、`prepared_fingerprint` 與〈備妥核對〉子節。
+驗證實作票的核對紀錄，再確認派發前置檢查的 fail 項都已逐項豁免，全部通過才把備妥狀態寫進票面。它是備妥狀態的唯一寫入者，不手改 `prepared_commit`、`prepared_fingerprint`、`prepared_analysis` 與〈備妥核對〉子節。
 
 用語（備妥、有變動、過期、錨點、已選入）與各核對項的判準，以 `.claude/references/implementation-ticket-readiness.md`〈適用範圍與用語〉〈核對項〉為權威；本節只寫命令行為。
 
@@ -399,7 +405,7 @@ ticket track mark-prepared <ticket_id> --as <核對者> --clear
 | `--at-commit` | 標記時必填，沒有預設值。填核對時讀的 commit，須是主 checkout HEAD 的祖先 |
 | `--record` | 標記時必填，核對紀錄全文，文法見下節 |
 | `--dry-run` | 只執行驗證，不寫票、不提交。紀錄留空時會列出全部未過的紀錄驗證，可當核對清單。另在 stdout 列出前置檢查的全部非 pass 項（級別、id、訊息），紀錄驗證未過時照樣列出；正式執行不印這份清單 |
-| `--clear` | 移除兩個 frontmatter 鍵與〈備妥核對〉子節；與 `--at-commit`、`--record`、`--dry-run` 互斥。原本沒有狀態時不寫票，結束碼仍為 0 |
+| `--clear` | 移除三個 frontmatter 鍵與〈備妥核對〉子節；與 `--at-commit`、`--record`、`--dry-run` 互斥。原本沒有狀態時不寫票，結束碼仍為 0 |
 | `--version` | 指定版本（預設自動偵測） |
 
 `--at-commit` 不預設為 HEAD：讀碼之後主線可能已前進，用當下的 HEAD 當基準，讀碼到標記之間的變動就不會顯示為有變動。
@@ -501,7 +507,7 @@ ticket track mark-prepared <ticket_id> --as <核對者> --clear
 
 ### 寫入內容
 
-- frontmatter 的 `prepared_commit` 與 `prepared_fingerprint`，語意見 `field-semantics.md`〈prepared_commit 與 prepared_fingerprint 欄位語意〉。
+- frontmatter 的 `prepared_commit`、`prepared_fingerprint` 與 `prepared_analysis`，語意見 `field-semantics.md`〈prepared_commit 與 prepared_fingerprint 欄位語意〉。
 - `## Problem Analysis` 下的 `### 備妥核對` 子節：基準、核對者、時間與紀錄全文。重標時整節覆寫，只保留一份；手寫在其中的文字會遺失。
 - 寫入後自動提交票檔。
 
@@ -562,6 +568,7 @@ ticket track prepared-status --format ids
 | 過期原因（`reason`） | 說明 | 條件 |
 |----------------------|------|------|
 | `fingerprint` | 票面在核對後被修改 | `what`、`where.files`、`how.strategy`、`acceptance` 或核對紀錄與標記時不同；勾選驗收與調換 `where.files` 順序不算 |
+| `analysis` | Problem Analysis 在核對後有新內容 | 人寫內容與標記時不同；CLI 自動寫入的子節、HTML 註解與排版行不算，沒有 `prepared_analysis` 的舊標記不比對 |
 | `anchor` | 錨點消失 | 任一錨點字串已不在 HEAD 的該檔內容中 |
 | `new_path_exists` | 宣告新建的路徑已存在 | 該路徑在 HEAD 已是檔案 |
 | `dependency` | 依賴在核對後完成 | `blockedBy` 的票，完成時間晚於基準 commit 的時間 |
