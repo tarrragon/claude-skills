@@ -35,6 +35,14 @@ def _tickets_dir(root: Path, version: str) -> Path:
     return root / "docs" / "work-logs" / f"v{major}" / f"v{major}.{minor}" / f"v{version}" / "tickets"
 
 
+def _link_ticket_skill(root: Path) -> Path:
+    """假專案根的 ticket skill 指向本 checkout 的那一份。"""
+    link = root / ".claude" / "skills" / "ticket"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(TICKET_SKILL)
+    return link
+
+
 def _write_ticket(root: Path, ticket_id: str, **extra) -> Path:
     path = _tickets_dir(root, SRC_VERSION) / f"{ticket_id}.md"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -56,10 +64,9 @@ def _real_cli_run(root: Path):
     real_run = subprocess.run
 
     def run(cmd, *args, **kwargs):
-        if cmd and cmd[0] == "ticket":
-            cmd = ["uv", "run", "--quiet", "--project", str(TICKET_SKILL), "ticket", *cmd[1:]]
+        if cmd and cmd[0] == "uv" and "ticket" in cmd:
             kwargs["cwd"] = str(root)
-            kwargs["env"] = {**os.environ, "CLAUDE_PROJECT_DIR": str(root),
+            kwargs["env"] = {**kwargs.get("env", os.environ), "CLAUDE_PROJECT_DIR": str(root),
                              "TICKET_SYSTEM_TEST_ISOLATION": "1"}
         return real_run(cmd, *args, **kwargs)
 
@@ -67,6 +74,7 @@ def _real_cli_run(root: Path):
 
 
 def test_finish_overflow_keeps_ids_and_moves_files(tmp_path):
+    _link_ticket_skill(tmp_path)
     parent = _write_ticket(tmp_path, PARENT, children=f"[{CHILD}]")
     child = _write_ticket(tmp_path, CHILD, parent_id=PARENT)
     (tmp_path / "docs" / "todolist.yaml").write_text(
@@ -91,17 +99,22 @@ def test_finish_overflow_keeps_ids_and_moves_files(tmp_path):
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-def test_migrate_command_does_not_pass_version_option(dry_run):
+def test_migrate_command_does_not_pass_version_option(tmp_path, dry_run):
     """`--version` 指票目前所在版本；帶目標版本會被 ticket CLI 拒絕。"""
-    with patch.object(vr.subprocess, "run") as run:
+    link = _link_ticket_skill(tmp_path)
+    with patch.object(vr, "get_project_root", return_value=tmp_path), \
+            patch.object(vr.subprocess, "run") as run:
         vr._run_ticket_migrate(PARENT, DST_VERSION, dry_run)
 
-    expected = ["ticket", "migrate", PARENT, DST_VERSION]
+    prefix = ["uv", "run", "--quiet", "--project", os.path.realpath(link)]
+    expected = prefix + ["ticket", "migrate", PARENT, DST_VERSION]
     assert run.call_args.args[0] == expected + (["--dry-run"] if dry_run else [])
+    assert run.call_args.kwargs["cwd"] == str(tmp_path)
 
 
 def test_skip_message_reports_actual_version_of_carried_child(tmp_path, capsys):
     """子票自身目標為 0.2.0，實際隨父票搬到 0.1.1，訊息須報實際版本。"""
+    _link_ticket_skill(tmp_path)
     _write_ticket(tmp_path, PARENT, children=f"[{CHILD}]")
     _write_ticket(tmp_path, CHILD, parent_id=PARENT, what="實作新功能")
     (tmp_path / "docs" / "todolist.yaml").write_text(
@@ -141,6 +154,7 @@ def test_full_finish_flow_forwards_pending_tickets_with_ids_unchanged(tmp_path, 
     (root / "docs" / "todolist.yaml").write_text(
         'versions:\n  - version: "0.1.0"\n    status: active\n    scope: frozen\n'
         '  - version: "0.1.1"\n    status: planned\n', encoding="utf-8")
+    _link_ticket_skill(root)
     parent = _write_ticket(root, PARENT, children=f"[{CHILD}]")
     child = _write_ticket(root, CHILD, parent_id=PARENT)
     (_tickets_dir(root, SRC_VERSION).parent / "v0.1.0-main.md").write_text("# main\n",

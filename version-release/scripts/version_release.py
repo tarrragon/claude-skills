@@ -2195,10 +2195,16 @@ def _run_ticket_migrate(
 
     票 ID 不變，只改 version 欄位並搬檔。
     """
-    cmd = ["ticket", "migrate", source_id, target_version]
+    claude_dir = str(_resolve_claude_dir())
+    if claude_dir not in sys.path:
+        sys.path.insert(0, claude_dir)
+    from lib.skill_cli import run_skill_cli  # 延後匯入：安裝版要先定位 .claude
+
+    args = ["migrate", source_id, target_version]
     if dry_run:
-        cmd.append("--dry-run")
-    return subprocess.run(cmd, capture_output=True, text=True)
+        args.append("--dry-run")
+    root = get_project_root()
+    return run_skill_cli("ticket", args, root, cwd=root)
 
 
 def _ticket_id_depth(ticket_id: str) -> int:
