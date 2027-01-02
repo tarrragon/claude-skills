@@ -83,6 +83,8 @@ def run_shim_installer(project_root: Path) -> bool:
             [sys.executable, str(installer)],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=60,
         )
         return result.returncode == 0

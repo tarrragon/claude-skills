@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`、`project_init/__init__.py` 的 `__version__`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.8.2（2027-01-02）— 本版變更：
+
+- **非 UTF-8 系統上的拉取收尾與 CLI 安裝不再因編碼失敗**：拉取流程以 UTF-8 解讀子行程輸出，hook 匯入檢查印出中文時不再以解碼錯誤中斷；安裝 CLI 固定以 UTF-8 輸出，`project-init` 以 UTF-8 讀取它（tarrragon/claude#235 同類）。已在 macOS 的 `zh_TW.Big5` 語系驗證；沒有在系統地區為 cp950 的 Windows 驗證。
+
 **Version**: 1.8.1（2026-12-31）— 本版變更：
 
 - **框架測試的 pytest 暫存不再累積**：框架測試的暫存在案例通過後即刪除，只留最近一輪失敗的案例。hooks、scripts，以及 ticket、worktree、doc、project-init、skill-sync、version-release 六個 skill 的測試設定都已套用（tarrragon/claude#232）。

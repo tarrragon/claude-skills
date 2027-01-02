@@ -3,6 +3,9 @@
 Verifies W3-051 inline 5 APIs behave equivalently to .claude/lib/pyproject_scanner.py.
 """
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -171,3 +174,31 @@ def test_inline_api_equivalent_to_lib_module(sample_pyproject: Path):
     assert extract_version_from_pyproject(sample_pyproject) == mod.extract_version_from_pyproject(sample_pyproject)
     assert extract_package_name_from_pyproject(sample_pyproject) == mod.extract_package_name_from_pyproject(sample_pyproject)
     assert extract_cli_name_from_pyproject(sample_pyproject) == mod.extract_cli_name_from_pyproject(sample_pyproject)
+
+
+def test_run_shim_installer_succeeds_under_non_utf8_locale(tmp_path: Path):
+    """安裝腳本以 UTF-8 輸出中文時，非 UTF-8 locale 的讀取端仍回報成功。"""
+    skill_root = Path(__file__).resolve().parents[1]
+    installer = tmp_path / ".claude" / "scripts" / "install-skill-clis.py"
+    installer.parent.mkdir(parents=True)
+    installer.write_bytes(
+        'import sys\nsys.stdout.buffer.write("已安裝 shim\\n".encode("utf-8"))\n'.encode("utf-8")
+    )
+    code = (
+        "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]);"
+        "from project_init.lib.package_manager import run_shim_installer;"
+        "sys.exit(0 if run_shim_installer(Path(sys.argv[2])) else 3)"
+    )
+    env = {
+        **os.environ,
+        "LC_ALL": "C",
+        "PYTHONUTF8": "0",
+        "PYTHONIOENCODING": "utf-8",
+    }
+
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(skill_root), str(tmp_path)],
+        env=env, capture_output=True, timeout=90,
+    )
+
+    assert result.returncode == 0, result.stderr.decode("utf-8", errors="replace")
