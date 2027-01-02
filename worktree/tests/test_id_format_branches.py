@@ -60,16 +60,10 @@ def _env(tmp_path: Path, repo: Path) -> dict:
         GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
         GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t",
     )
-    # merge 以 PATH 上的 `ticket` 讀票狀態；暫存 repo 沒有框架，指向本 checkout 的 ticket skill
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    shim = bin_dir / "ticket"
-    shim.write_text(
-        f'#!/bin/sh\nexec uv run --quiet --project "{_CLAUDE_DIR / "skills" / "ticket"}" ticket "$@"\n',
-        encoding="utf-8",
-    )
-    shim.chmod(0o755)
-    env["PATH"] = f"{bin_dir}{os.pathsep}{env['PATH']}"
+    # merge 以專案內的 ticket skill 讀票狀態；暫存 repo 沒有框架，連到本 checkout 的那一份
+    skills_dir = repo / ".claude" / "skills"
+    skills_dir.mkdir(parents=True)
+    (skills_dir / "ticket").symlink_to(_CLAUDE_DIR / "skills" / "ticket")
     env.pop("VIRTUAL_ENV", None)
     return env
 

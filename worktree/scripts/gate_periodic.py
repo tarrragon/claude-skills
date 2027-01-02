@@ -35,7 +35,7 @@ try:
     from .merge_gate import (
         BATCH_MAX_ENV, FLUTTER_MARKER_FILE, _python_suite_parts, _run_suites, _short, _skill_has_tests,
         _skill_names, _suite_result_line, _suite_roots, changed_paths_between, default_runner,
-        load_base_declaration, load_declaration, select_suites, source_scan_cache,
+        is_reuse_exempt, load_base_declaration, load_declaration, select_suites, source_scan_cache,
     )
 except ImportError:
     from gate_common import (
@@ -53,14 +53,14 @@ except ImportError:
     from merge_gate import (
         BATCH_MAX_ENV, FLUTTER_MARKER_FILE, _python_suite_parts, _run_suites, _short, _skill_has_tests,
         _skill_names, _suite_result_line, _suite_roots, changed_paths_between, default_runner,
-        load_base_declaration, load_declaration, select_suites, source_scan_cache,
+        is_reuse_exempt, load_base_declaration, load_declaration, select_suites, source_scan_cache,
     )
 
 
 # ---------- main 定期全套件：觸發、二分定位、暫停受影響套件（2026-11-20） ----------
 #
-# 計數不存檔：自上次定期全套件完成的 head 起，main 的 first-parent commit 數（世界平面推得，
-# 批次多筆與 --skip-gate 合併都計入）。狀態檔只存基準、各套件最近綠燈 head、暫停中套件與執行中標記。
+# 計數不存檔：自上次定期全套件完成的 head 起，main 的 first-parent commit 中改到豁免清單
+# （is_reuse_exempt）以外路徑者的筆數（世界平面推得，批次多筆與 --skip-gate 合併都計入）。狀態檔只存基準、各套件最近綠燈 head、暫停中套件與執行中標記。
 # 讀不到狀態或基準時一律落在多跑、多擋的一側。觸發條件與紅燈處置為用戶裁定（2026-11-20）。
 
 PERIODIC_STATE_FILE = ".claude/logs/merge-gate-periodic.json"
@@ -371,15 +371,44 @@ class PeriodicSuite:
         proc = _git(["rev-list", "--first-parent", "--reverse", f"{old}..{new}"], self.repo)
         return proc.stdout.decode().split() if proc.returncode == 0 else None
 
-    def pending_count(self, state: Optional[dict] = None) -> Optional[int]:
-        """上次定期全套件之後 main 的 first-parent commit 數；無基準或基準不在 main 上回 None。"""
+    def _effective_merges(self, old: str, new: str) -> Optional[int]:
+        """old（不含）到 new 的 first-parent commit 中，改到豁免清單以外路徑者的筆數；git 失敗回 None。
+
+        改動路徑的取法與 changed_paths_between 相同（相對第一親代、不偵測改名），只是一次取完；
+        兩個 -c 避免使用者的 git 設定改變合併提交的 diff 或在輸出夾入簽章文字。
+        """
+        proc = _git(["-c", "log.diffMerges=first-parent", "-c", "log.showSignature=false", "log", "--first-parent",
+                     "-m", "--no-renames", "--name-only", "-z", "--format=%x01%H", f"{old}..{new}"], self.repo)
+        if proc.returncode != 0:
+            return None
+        effective, commit = set(), b""
+        for token in proc.stdout.split(b"\0"):
+            token = token.removeprefix(b"\n")  # 每筆提交的第一個路徑前有換行
+            if token.startswith(b"\x01"):
+                commit = token
+            elif token and not is_reuse_exempt(token.decode("utf-8", "surrogateescape")):
+                effective.add(commit)
+        return len(effective)
+
+    def _run_range(self, state: Optional[dict]) -> Optional[tuple]:
+        """(上次定期全套件的 head, 目前 main head)；無基準或讀不到 main 回 None。"""
         state = self.read_state() if state is None else state
         base = (state.get("last_run") or {}).get("head")
         head = self._head()
-        if not isinstance(base, str) or not base or head is None:
-            return None
-        commits = self._first_parent(base, head)
+        return (base, head) if isinstance(base, str) and base and head is not None else None
+
+    def pending_commits(self, state: Optional[dict] = None) -> Optional[int]:
+        """上次定期全套件之後 main 的全部 first-parent commit 數；無基準或基準不在 main 上回 None。"""
+        span = self._run_range(state)
+        commits = self._first_parent(*span) if span else None
         return None if commits is None else len(commits)
+
+    def pending_count(self, state: Optional[dict] = None) -> Optional[int]:
+        """上次定期全套件之後的有效合併數，供觸發判定；無基準或基準不在 main 上回 None。"""
+        span = self._run_range(state)
+        if span is None or self._first_parent(*span) is None:
+            return None
+        return self._effective_merges(*span)
 
     def _touches_blocked(self, blocked: dict) -> bool:
         """暫停中套件在各自紅燈 head 之後是否有改動；算不出來時視為有（保守：重跑）。"""

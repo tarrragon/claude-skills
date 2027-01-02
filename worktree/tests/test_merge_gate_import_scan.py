@@ -309,7 +309,7 @@ class TestLibIndirectConsumers:
         assert _skill_suites(self.A, lib_snap) == TestLibModuleNarrowing.BOTH
 
     def test_string_loaded_importer_is_followed(self, lib_snap):
-        """匯入者以 load_claude_lib("a") 載入 a，匯入圖上沒有這條邊，仍須往上追。"""
+        """匯入者以 load_claude_lib("a") 字串載入 a，仍須往上追。"""
         _touch(lib_snap, ".claude/scripts/m_one.py", 'a = load_claude_lib("a")\n')
         self._yi_loads(lib_snap, 'run("m_one.py")\n')
         assert _skill_suites(self.A, lib_snap) == TestLibModuleNarrowing.BOTH

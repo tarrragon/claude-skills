@@ -11,6 +11,7 @@ update-ref 之前，在「合併 commit 的 detached worktree 快照」內，經
 CAS 重試：每次重試依新 HEAD 產生不同的合併 commit。上次驗過的 commit 與新 commit 的
 差異依套件選擇規則判定：不觸及某套件範圍（豁免清單內的檔案本就不計）者沿用該套件的驗證結果，
 只重跑受影響的套件；驗證狀態以套件為單位記錄（verified_suites），重跑或沿用後都可再被下一次重試沿用。
+紅燈的測試檔記在 red_tests，本批後續每次檢查都加跑；紅過的套件只在差異全屬豁免清單時沿用。
 
 名額：合併序列（commit-tree、快照全套件、update-ref）整段持有 heavy 名額，由 MergeGate.hold 在
 merge_branch_cas 產生合併 commit 之前取得、update-ref 完成或中止後釋放；窗口因此只剩實際測試時間，
@@ -87,7 +88,7 @@ try:
         _append_log, _emit_result, _failed_items, _hang_cause, _hang_summary, _not_executed_verdict,
         _load_now, _probe, _prune_failure_refs, _rc_reason, _recent_green_seconds, _silence_line,
         _suite_result_line, _summary_lines, _undetermined_reason, _with_verbose,
-        INCOMPLETE_SUMMARY_TEXT, failed_names_note,
+        INCOMPLETE_SUMMARY_TEXT, failed_names_note, failed_test_paths,
         default_suite_seconds, discard_partial, emit_gate_line, failure_output_path, gate_line,
         gate_result_label, last_output_line, last_started_test, memory_snapshot,
         preserve_failure_commit, save_failure_output, suite_estimate_seconds, summarize_output,
@@ -139,7 +140,7 @@ except ImportError:
         _append_log, _emit_result, _failed_items, _hang_cause, _hang_summary, _not_executed_verdict,
         _load_now, _probe, _prune_failure_refs, _rc_reason, _recent_green_seconds, _silence_line,
         _suite_result_line, _summary_lines, _undetermined_reason, _with_verbose,
-        INCOMPLETE_SUMMARY_TEXT, failed_names_note,
+        INCOMPLETE_SUMMARY_TEXT, failed_names_note, failed_test_paths,
         default_suite_seconds, discard_partial, emit_gate_line, failure_output_path, gate_line,
         gate_result_label, last_output_line, last_started_test, memory_snapshot,
         preserve_failure_commit, save_failure_output, suite_estimate_seconds, summarize_output,
@@ -476,8 +477,8 @@ def _lib_module_pattern(path: str, lib_texts: dict) -> Optional["re.Pattern"]:
 def _lib_importers(path: str, texts: dict, rev: dict) -> set:
     """直接或遞移匯入 lib 模組 path 的檔，沿匯入邊往上追到不再增加為止。
 
-    起點含以引號字串提到模組名者（`load_claude_lib("<模組>")`、`import_module("lib.<模組>")`
-    不在匯入圖上）。tests 目錄內的檔收入但不再往上追：各套件的 conftest.py 同名，匯入圖會把它們互相連起來。
+    起點含以引號字串提到模組名者（`import_module("lib.<模組>")` 等寫法不在匯入圖上；
+    `load_claude_lib("<模組>")` 已在圖上，重複收入無妨）。tests 目錄內的檔收入但不再往上追：各套件的 conftest.py 同名，匯入圖會把它們互相連起來。
     """
     quoted = re.compile(rf"""["'](?:[\w.]*\.)?{re.escape(posixpath.basename(path)[:-3])}["']""")
     found = set(rev.get(path, ())) | {p for p, t in texts.items() if quoted.search(t)}
@@ -746,9 +747,20 @@ def _builtin_suites(root: str) -> list:
     return suites + [f"{SUITE_SKILL_PREFIX}{n}" for n in _skill_names(root) if _skill_has_tests(root, n)]
 
 
+def _absent_skill_keys(manifest: dict, root: str) -> list:
+    """manifest 中所屬 skill 目錄不存在的鍵，排序；專案可以不裝某支 skill。"""
+    return sorted(path for path in manifest if (skill := _skill_name(path))
+                  and not os.path.isdir(os.path.join(root, ".claude", "skills", skill)))
+
+
 def scan_manifest(root: str) -> dict:
-    """讀清單並確認每個鍵都是內建套件會收集的測試檔；不符即拋 ScanManifestError。"""
+    """讀清單並確認每個鍵都是內建套件會收集的測試檔；不符即拋 ScanManifestError。
+
+    所屬 skill 目錄不存在的鍵略過，不算錯誤；略過的鍵由 plan_test_subsets 寫進日誌。
+    """
     manifest = read_manifest(root)
+    for path in _absent_skill_keys(manifest, root):
+        del manifest[path]
     if not manifest:
         return {}
     try:
@@ -1282,12 +1294,14 @@ def _ensure_artifacts(suite: str, snapshot: str, project_root: str, runner: Suit
 def _run_suites(suites: list, snapshot: str, project_root: str, runner: SuiteRunner,
                 log_root: Optional[str] = None, on_green: Optional[Callable[[str], None]] = None,
                 tag: str = "nocommit", paths: Optional[list] = None, subsets: Optional[dict] = None,
-                line_prefix: str = "[合併前測試]", pin_config: bool = False) -> SuiteVerdict:
+                line_prefix: str = "[合併前測試]", pin_config: bool = False,
+                on_red: Optional[Callable[[str, str], None]] = None) -> SuiteVerdict:
     """依序跑各套件；任一紅燈即停。每個套件結束輸出一行結果（含紅燈、逾時、中斷）。回傳 GREEN 表示全綠。
 
     on_green：套件綠燈時立即回呼，後面套件紅燈時前面已綠者仍可記錄供重試沿用。
     subsets：plan_test_subsets 的結果 {套件: 測試檔}；列在其中的套件只跑這些檔，其餘跑全套件。
     pin_config：子集命令以 -c 指定套件目錄的 pyproject.toml（定期全套件分段用）。
+    on_red：套件紅燈時以（套件, 完整輸出）回呼；未判定、未執行、環境錯誤、缺生成產物不呼叫。
     """
     log_root = log_root or project_root
     for suite in suites:
@@ -1364,6 +1378,8 @@ def _run_suites(suites: list, snapshot: str, project_root: str, runner: SuiteRun
                     suite, tail_streams(outcome, out), detail, cause, builtin))
             if env_detail:
                 return _env_error_verdict(suite, rc, env_detail, snapshot, detail)
+            if on_red:
+                on_red(suite, out)
             ref = preserve_failure_commit(log_root, tag)
             partial_files = subset or files  # 子集或只檢查改動檔；兩者皆無即全套件
             subset_count = len(partial_files) if partial_files else None
@@ -1478,6 +1494,8 @@ class MergeGate:
         self.project_root = project_root or repo
         self.verified_suites: dict = {}  # 套件 -> 該套件最近一次確認綠燈（含沿用）的合併 commit
         self.verified_scopes: dict = {}  # 套件 -> 該次綠燈實跑的範圍（子集／全套件／改動檔），沿用時不變
+        # 套件 -> 本次合併命令內紅過的測試檔（repo 相對），檔名取不到時為 None；只記內建 pytest 套件，不寫檔
+        self.red_tests: dict = {}
         self.suite_runs = 0
         self._held = None  # 持有中的 SlotHold（未取得名額時為 None）
         self._own: Optional[tuple] = None  # (內容鍵, 本票分支 sha)：follower 讀認領與裁決用
@@ -1954,7 +1972,7 @@ class MergeGate:
         return last
 
     def _reusable_while_not_executed(self, suite: str, commit: str) -> Optional[str]:
-        """套件只因定期全套件未執行而要重跑時可沿用的 commit；否則 None。
+        """套件只因定期全套件未執行而要重跑、或本批紅過時可沿用的 commit；否則 None。
 
         比 _reusable 嚴：上次驗過的 commit 到新 commit 的改動須全在豁免路徑，「不觸及此套件」不夠。
         """
@@ -1965,6 +1983,35 @@ class MergeGate:
         if diff is None or not all(is_reuse_exempt(p) for p in diff):
             return None
         return last
+
+    def _note_red(self, suite: str, output: str, ran: Optional[list], snap: str) -> None:
+        """記下紅燈套件的失敗測試檔，供本批後續檢查加跑；任一檔對不到唯一的已執行檔時整個套件記 None。"""
+        if not _is_builtin_pytest(suite, snap, load_declaration(snap)):
+            return
+        self.verified_suites.pop(suite, None)
+        self.verified_scopes.pop(suite, None)
+        names = failed_test_paths(output)
+        if names is None or self.red_tests.get(suite, ()) is None:
+            self.red_tests[suite] = None
+            return
+        if ran is None:  # 全套件
+            ran = [p for p in _sources(snap)[0] if p.startswith(_suite_roots(suite, snap))]
+        found = set()
+        for name in names:
+            while name.startswith("../"):
+                name = name[len("../"):]
+            matched = [p for p in ran if f"/{p}".endswith(f"/{name}")]
+            if len(matched) != 1:
+                self.red_tests[suite] = None
+                return
+            found.add(matched[0])
+        self.red_tests[suite] = self.red_tests.get(suite, set()) | found
+
+    def _red_suites_to_add(self, chosen: list, snap: str) -> list:
+        """本批紅過而依改動沒選到的套件；快照內沒有該套件或紅過的檔時不加（肇因票尚未進到這個組合）。"""
+        builtin = _builtin_suites(snap)
+        return [s for s, tests in self.red_tests.items() if s not in chosen and s in builtin
+                and (tests is None or _existing_files(tests, snap))]
 
     def __call__(self, commit: str, ref: str, expected_old: str, attempt: int) -> CheckResult:
         try:
@@ -1984,7 +2031,7 @@ class MergeGate:
             sys.stderr.write(f"merge-gate: WARNING：沒有 {MANIFEST_PATH}，掃描型測試不加選\n")
         scanned = _scanned_paths_at(self.repo, commit, unmapped_paths(paths, decl, flutter))
         _warn_unmapped([p for p in paths if p not in scanned], decl, flutter)
-        if not scanned and not needs_gate(paths, decl, flutter):
+        if not self.red_tests and not scanned and not needs_gate(paths, decl, flutter):
             print("[合併前測試] 改動不在任何全套件範圍內，免跑")
             return CheckResult(True)
         base_decl = load_base_declaration(self.repo, expected_old)
@@ -1996,9 +2043,12 @@ class MergeGate:
                                    f"{', '.join(missed)}。請搬到所屬套件的 tests/ 目錄（skill 為 .claude/skills/<名稱>/tests/）"
                                    f"；專案自有測試改在 {DECLARATION_PATH} 宣告套件"
                                    "（會取代內建 Flutter 對應，見 references/subcommands.md〈專案宣告（merge-gate.yaml）〉）")
-            suites = select_suites(paths, snap, base_decl, self.narrow_lib)
-            if scanned and not suites:  # 範圍相符卻沒有可執行的套件：照原本的方式提示，不得默默放行
-                _warn_unmapped(paths, decl, flutter)
+            chosen = select_suites(paths, snap, base_decl, self.narrow_lib)
+            added = self._red_suites_to_add(chosen, snap)
+            suites = chosen + added
+            if not suites and (scanned or not needs_gate(paths, decl, flutter)):
+                if scanned:  # 範圍相符卻沒有可執行的套件：照原本的方式提示，不得默默放行
+                    _warn_unmapped(paths, decl, flutter)
                 print("[合併前測試] 改動不在任何全套件範圍內，免跑")
                 return CheckResult(True)
             forced, hits = self._blocked_hits(suites)
@@ -2021,7 +2071,10 @@ class MergeGate:
                 if suite in forced:  # 暫停中、未判定、未執行、環境錯誤或暫停狀態不明：不依套件範圍沿用
                     todo.append(suite)
                     continue
-                last = self._reusable(suite, commit, snap)
+                if suite in self.red_tests:  # 紅過的套件不看「差異不觸及」：選檔規則看不出肇因才會漏選
+                    last = self._reusable_while_not_executed(suite, commit)
+                else:
+                    last = self._reusable(suite, commit, snap)
                 if last is None:
                     todo.append(suite)
                     continue
@@ -2038,13 +2091,15 @@ class MergeGate:
                     full_only = {s: "套件暫停中" if s in hits else "套件未判定中" if s in stuck
                                  else "套件未執行中" if s in skipped else "套件環境錯誤中" if s in env_failed
                                  else "暫停狀態不明" for s in forced}
-                scan_only = _scan_only_suites(suites, paths, snap, base_decl, self.narrow_lib)
-                subsets = plan_test_subsets(paths, snap, todo, self.repo, self.test_selector, full_only, scan_only)
+                scan_only = _scan_only_suites(chosen, paths, snap, base_decl, self.narrow_lib)
+                subsets = plan_test_subsets(paths, snap, todo, self.repo, self.test_selector, full_only, scan_only,
+                                            must_include=self.red_tests, red_only=added)
             offset = ledger_offset(self.repo)  # 須早於快照：之後的寫入才都落在起點之後
             state_before = state_snapshot(self.repo)
             greens: list = []  # 本輪綠燈的套件；狀態比對無違規後才記為已驗證
             verdict = _run_suites(todo, snap, self.project_root, self.runner, self.repo,
-                                  on_green=greens.append, tag=commit, paths=paths, subsets=subsets)
+                                  on_green=greens.append, tag=commit, paths=paths, subsets=subsets,
+                                  on_red=lambda suite, out: self._note_red(suite, out, subsets.get(suite), snap))
             scopes = {s: "子集" if s in subsets
                       else "改動檔" if existing_changed_files(s, load_declaration(snap), paths, snap) is not None
                       else "全套件" for s in greens}
@@ -2155,7 +2210,7 @@ def _print_suites(repo: str) -> int:
 
 
 def main(argv: Optional[list] = None) -> int:
-    """CLI：periodic-run（執行一輪定期全套件）、periodic-status（印狀態、計數與觸發判定，不執行）、
+    """CLI：periodic-run（執行一輪定期全套件）、periodic-status（印狀態、有效合併數 pending、全部提交數 commits 與觸發判定，不執行）、
     suites（自 stdin 讀改動路徑，印出會選中的套件）。"""
     import argparse
 
@@ -2177,8 +2232,8 @@ def main(argv: Optional[list] = None) -> int:
     except PeriodicStateError as exc:
         print(f"{_periodic_module().PERIODIC_LINE_PREFIX} {exc}")
         return 1
-    print(json.dumps({"state": state, "pending": suite.pending_count(state), "decision": suite.decide()},
-                     ensure_ascii=False, indent=2))
+    print(json.dumps({"state": state, "pending": suite.pending_count(state), "commits": suite.pending_commits(state),
+                      "decision": suite.decide()}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -2235,6 +2290,8 @@ def find_exempt_file_reads(root: Path) -> list:
 SUBSET_SELECT_TIMEOUT_SECONDS = 120.0
 SUBSET_LINE_PREFIX = "[合併前測試] 測試子集："
 SUBSET_FALLBACK = "退回全套件"
+RED_NAMES_UNKNOWN = "本批紅燈的測試檔名取不到"
+SCAN_SKIP_PREFIX = "[合併前測試] 掃描型測試清單：略過 "
 
 
 def _select_with_cache(changed: list, root: str) -> list:
@@ -2323,32 +2380,50 @@ def _coupled_subset(suite: str, paths: list, snap: str) -> list:
     return sorted(coupled)
 
 
+def _existing_files(tests: Iterable, snap: str) -> list:
+    """tests（repo 相對路徑）中存在於快照者，排序。"""
+    return sorted(t for t in tests if os.path.isfile(os.path.join(snap, t)))
+
+
 def plan_test_subsets(paths: list, snap: str, suites: list, log_root: str,
                       selector: Optional[Callable[[list, str], Optional[list]]] = None,
-                      full_only: Optional[dict] = None, scan_only: Iterable = ()) -> dict:
+                      full_only: Optional[dict] = None, scan_only: Iterable = (),
+                      must_include: Optional[dict] = None, red_only: Iterable = ()) -> dict:
     """為可跑子集的套件決定測試檔；回傳 {套件: 測試檔（repo 相對）}，不在其中的套件跑全套件。
 
     full_only：{套件: 理由}，一律跑全套件者（main 定期全套件暫停中、或暫停狀態讀不到）；
     暫停的放行條件是全套件綠燈，子集綠燈不足以證明暫停原因已排除。
     scan_only：只因掃描範圍加選的套件，只跑掃描型測試；其餘套件以加選前的檔數判定 0 檔並退回全套件。
+    must_include：{套件: 本批紅過的測試檔}，併入子集；值為 None（檔名取不到）者跑全套件。full_only 優先。
+    red_only：只因本批紅過而加選的套件，不經選檔，只跑 must_include 中存在於快照的檔。
     每個可跑子集的套件在 stdout 與 worktree-merge.log 寫一行：選中檔數，或退回全套件與理由。
     """
     decl = load_declaration(snap)
-    full_only = full_only or {}
-    eligible = []
+    full_only, must_include = full_only or {}, must_include or {}
+    eligible, plan = [], {}
     for s in suites:
         if (decl is not None and s in decl) or _python_suite_parts(s, snap) is None:
             continue
         if s in full_only:
             _emit_result(log_root, f"{SUBSET_LINE_PREFIX}套件 {s} {SUBSET_FALLBACK}（{full_only[s]}）")
             continue
+        if must_include.get(s, ()) is None:
+            _emit_result(log_root, f"{SUBSET_LINE_PREFIX}套件 {s} {SUBSET_FALLBACK}（{RED_NAMES_UNKNOWN}）")
+            continue
+        if s in red_only:
+            plan[s] = _existing_files(must_include[s], snap)
+            count = len(plan[s])
+            _emit_result(log_root, f"{SUBSET_LINE_PREFIX}套件 {s} 選中 {count} 檔（含本批紅過 {count} 檔）")
+            continue
         eligible.append(s)
     if not eligible:
-        return {}
+        return plan
     selected, failure = _run_selector(selector or _select_with_cache, paths, snap)
     scanning, scan_failure = _run_selector(scanning_tests, paths, snap)
+    skipped = [] if scan_failure else _absent_skill_keys(read_manifest(snap), snap)
+    if skipped:
+        _emit_result(log_root, f"{SCAN_SKIP_PREFIX}{len(skipped)} 個鍵（所屬 skill 目錄不存在）：{', '.join(skipped)}")
     failure = failure or scan_failure
-    plan = {}
     for suite in eligible:
         files, note, how = [], failure, ""
         if not failure and suite in scan_only:
@@ -2368,6 +2443,9 @@ def plan_test_subsets(paths: list, snap: str, suites: list, log_root: str,
         if note:
             _emit_result(log_root, f"{SUBSET_LINE_PREFIX}套件 {suite} {SUBSET_FALLBACK}（{note}）")
             continue
+        red = _existing_files(must_include.get(suite, ()), snap)
+        if red:
+            files, how = sorted({*files, *red}), f"{how}（含本批紅過 {len(red)} 檔）"
         plan[suite] = files
         _emit_result(log_root, f"{SUBSET_LINE_PREFIX}套件 {suite} 選中 {len(files)} 檔{how}")
     return plan

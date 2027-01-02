@@ -2,6 +2,27 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`；衍生住址為本檔首條、`pyproject.toml` 的 `[project].version`，各處必須相等。規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 1.14.3（2027-01-02）— 本版變更：
+
+- **合併閘門的測試子集認得字串載入的 lib 模組**：以 load_claude_lib("<模組>") 載入框架 lib 的程式，現在也算匯入該模組，改動該模組時會選到用到它的測試檔。
+- **掃描型測試清單補齊並加漏宣告檢查**：清單新增讀取 hook、設定、skill 檔案與測試檔的掃描型測試，混在行為測試檔內的掃描測試拆成獨立檔。改動 `.claude` 的 `.py` 都會加跑 hooks 套件中範圍相符的測試檔。列舉真實目錄而沒有宣告的測試檔會翻紅，這項檢查只在框架上游執行。專案沒有安裝某個 skill 時，略過清單中它的鍵並寫日誌。
+- **合併閘門會選到以子行程啟動別的 skill CLI 的測試**：改動 ticket 的程式檔時加選 version-release 的 `test_finish_keep_id.py` 與 hooks 的 `test_agent_prompt_length_guard_hook.py`；改動 worktree 的程式檔時加選 ticket 的 `test_complete_worktree_cleanup.py`；改動 `.claude/lib/*.py` 時三檔都加選。修正前這三檔不一定被選到，紅燈要到定期全套件才發現。
+  - 專案把 `config/scan-tests.json` 列入 `sync-preserve.yaml` 時，要自行併入上游新增的項目；沒有併入的項目不會被加選，也不會提示。
+- **框架程式呼叫 ticket 與 doc 不再依賴 PATH 上的指令**（tarrragon/claude#230）：Windows 的指令檔沒有副檔名，Python 程式以裸名呼叫時找不到，或執行到殘留的舊版 `.exe`，相關檢查因此靜默略過。現在一律以 `uv run --project` 執行專案內的 skill。
+  - 改到的地方：worktree 查票、version-release 搬票、紅燈紀錄、派發改寫、身分綁定、排程提示、收尾稽核、實驗器材檢查、派發檢查的 UC 對齊與 UC 摘要、`doc` 讀取票面。
+  - 放寬：PATH 上沒有 `ticket` 也能執行，接手的派發不再因此被擋；linked worktree 沒有 `.claude/` 時改用主 checkout 的 skill。
+  - 收緊：原本被略過的檢查現在會執行。驗收條件引用的 UC 不存在或指紋漂移時，派發檢查不通過；未處置的實驗器材殘留會擋下。
+  - 收緊：PATH 上自行安裝或自訂的 `ticket` 不再被這些地方使用。專案與主 checkout 都沒有 `.claude/skills/ticket` 時視為找不到 CLI，接手的派發會被擋下。
+  - 安裝 CLI 的腳本固定以 LF 寫出指令檔；安裝目錄內有同名 `.exe` 時印警告與移除命令，不自動刪除。
+  - 已在 Windows 10 驗證：一筆隔離派發的改寫、指令檔的換行、同名 `.exe` 的警告。其餘地方以替身驗證。
+- **多線同時結案時版本工作日誌不再必定合併衝突**（放寬）：合併閘門遇到只有版本主日誌（`v*-main.md`）衝突、衝突處兩邊都只新增行，而且新增的行沒有相同者時，保留兩邊的行並完成合併，原本會中止。其他衝突照舊中止；完整條件見 worktree skill 的 `references/subcommands.md`。人工執行 `git merge` 仍會衝突。
+- **批次合併紅燈後加跑紅過的測試檔**：多條分支一起過合併閘門而紅燈時，同一批後續每次檢查都加跑紅過的測試檔。造成紅燈的分支不再因單獨檢查時選不到該測試而寫入 main，紅燈也不再記到別條分支。
+  - main 只被票面等不影響測試的檔推進，而且成員未變時，沿用已知的紅燈，不重測整批。
+  - 代價：紅燈若是 main 上原本就有的，同一批的分支都會被拒。先修正 main，或把分支單獨重送。
+- **定期全套件只計有效合併**（放寬）：觸發計數改為只算改到票面、版本主日誌等豁免路徑以外的提交，門檻 4 筆與 8 筆不變；修正前把只改票面的提交也算成合併。`periodic-status` 的 `pending` 改為有效合併數，新增 `commits` 列出全部提交數。
+  - 代價：票面提交多而合併少的期間，全套件次數會減少，子集漏抓的紅燈可能較晚才發現；未判定、未執行、環境錯誤的套件也要等下一輪才會重驗。
+- **移除 worktree 與提交提示認得 Git Bash 的磁碟機路徑**（tarrragon/claude#159）：Windows 上 `git worktree remove /c/…` 不再因查不到狀態而擋下乾淨的 worktree（放寬）；有未提交變更或未合併提交的仍會擋下。`git add /c/… && git commit` 會出現直接提交套件的提示。已在 Windows 10 實機以 `/e/…` 路徑驗證。
+
 **Version**: 1.14.2（2026-12-31）— 本版變更：
 
 - **框架測試的 pytest 暫存不再累積**：框架測試的暫存在案例通過後即刪除，只留最近一輪失敗的案例。hooks、scripts，以及 ticket、worktree、doc、project-init、skill-sync、version-release 六個 skill 的測試設定都已套用（tarrragon/claude#232）。

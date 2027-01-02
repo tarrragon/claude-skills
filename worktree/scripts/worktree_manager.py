@@ -148,6 +148,9 @@ except RuntimeError as e:
     print("[Warning] Worktree SKILL may not function properly", file=sys.stderr)
     project_root = Path(os.getcwd())  # 保底，後續 git_utils import 也會 fallback
 
+# 不併入下方 git_utils 的 try：其 except 是整組 git 函式的降級替身
+from lib.skill_cli import run_skill_cli
+
 try:
     from lib.git_utils import (
         run_git_command,
@@ -1160,17 +1163,14 @@ def _query_ticket_status(ticket_id: str) -> str:
         TicketStatusUnavailable: 讀不到狀態，訊息寫明原因（呼叫端據此阻擋，不放行）
     """
     try:
-        result = subprocess.run(
-            ["ticket", "show", ticket_id, "-r"],
-            capture_output=True,
-            text=True,
-            timeout=TICKET_QUERY_TIMEOUT,
-            cwd=str(get_project_root()),
+        root = str(get_project_root())
+        result = run_skill_cli(
+            "ticket", ["show", ticket_id, "-r"], root, cwd=root, timeout=TICKET_QUERY_TIMEOUT,
         )
     except subprocess.TimeoutExpired as exc:
         raise TicketStatusUnavailable(f"ticket CLI 查詢逾時（{TICKET_QUERY_TIMEOUT} 秒）") from exc
     except FileNotFoundError as exc:
-        raise TicketStatusUnavailable("找不到 ticket CLI") from exc
+        raise TicketStatusUnavailable(f"找不到 ticket CLI：{exc}") from exc
     if result.returncode != 0:
         raise TicketStatusUnavailable(
             f"ticket show 失敗（結束碼 {result.returncode}）：{_error_line(result.stderr + result.stdout)}")
@@ -1421,14 +1421,14 @@ def _parse_frontmatter_where_files(text: str) -> Optional[list]:
 def _query_ticket_raw(ticket_id: str) -> str:
     """以 `ticket show <id> -r` 取原始票檔；失敗拋 TicketStatusUnavailable。"""
     try:
-        result = subprocess.run(
-            ["ticket", "show", ticket_id, "-r"], capture_output=True, text=True,
-            timeout=TICKET_QUERY_TIMEOUT, cwd=str(get_project_root()),
+        root = str(get_project_root())
+        result = run_skill_cli(
+            "ticket", ["show", ticket_id, "-r"], root, cwd=root, timeout=TICKET_QUERY_TIMEOUT,
         )
     except subprocess.TimeoutExpired as exc:
         raise TicketStatusUnavailable(f"ticket CLI 查詢逾時（{TICKET_QUERY_TIMEOUT} 秒）") from exc
     except FileNotFoundError as exc:
-        raise TicketStatusUnavailable("找不到 ticket CLI") from exc
+        raise TicketStatusUnavailable(f"找不到 ticket CLI：{exc}") from exc
     if result.returncode != 0:
         raise TicketStatusUnavailable(
             f"ticket show 失敗（結束碼 {result.returncode}）：{_error_line(result.stderr + result.stdout)}")

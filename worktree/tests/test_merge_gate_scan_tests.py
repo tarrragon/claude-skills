@@ -11,6 +11,7 @@ import pytest
 SCRIPTS = Path(__file__).resolve().parent.parent / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import merge_gate as mg  # noqa: E402
+from lib.framework_role import detect_pusher_role  # noqa: E402
 
 SCAN = ".claude/hooks/tests/test_scan.py"
 OTHER = ".claude/hooks/tests/test_other.py"
@@ -164,6 +165,31 @@ def test_bad_manifest_runs_full_and_says_why(tmp_path, manifest, changed):
     assert "ScanManifestError" in log and "scan-tests.json" in log
 
 
+GONE = ".claude/skills/gone/tests/test_gone.py"
+
+
+@pytest.mark.parametrize("changed, expected", [(MENTIONED, [OTHER, SCAN]), ("docs/roadmap.md", [SCAN])])
+def test_key_of_absent_skill_is_skipped_and_logged_once(tmp_path, changed, expected):
+    """專案沒有安裝該 skill：其他鍵照常加選，日誌寫出略過的鍵。"""
+    calls, log = run_gate(tmp_path, {**GOOD, GONE: ["docs/roadmap.md", MENTIONED]}, [changed])
+    assert calls["hooks"] == expected and "ScanManifestError" not in log
+    assert log.count(f"掃描型測試清單：略過 1 個鍵（所屬 skill 目錄不存在）：{GONE}") == 1
+
+
+@pytest.mark.parametrize("changed", [MENTIONED, "docs/roadmap.md"])
+def test_missing_file_of_present_skill_is_still_an_error(tmp_path, changed):
+    """對照：skill 有安裝而測試檔不存在，多半是檔名打錯。"""
+    missing = ".claude/skills/one/tests/test_gone.py"
+    calls, log = run_gate(tmp_path, {**GOOD, missing: ["docs/roadmap.md"]}, [changed])
+    assert calls["hooks"] == "全套件" and "ScanManifestError" in log and missing in log
+    assert "個鍵（所屬 skill 目錄不存在）" not in log
+
+
+def test_nothing_is_logged_when_no_key_is_skipped(tmp_path):
+    _, log = run_gate(tmp_path, GOOD, [MENTIONED])
+    assert "掃描型測試清單：略過" not in log
+
+
 def test_missing_manifest_means_no_scanning_tests(tmp_path, capsys):
     calls, _ = run_gate(tmp_path, None, [MENTIONED])
     assert calls["hooks"] == [OTHER] and "沒有 .claude/config/scan-tests.json" in capsys.readouterr().err
@@ -240,6 +266,41 @@ def _no_tomllib(_root, monkeypatch):
 def test_unreadable_suite_scope_falls_back_to_full(tmp_path, monkeypatch, breakage, changed):
     calls, log = run_gate(tmp_path, GOOD, [changed], edit=lambda root: breakage(root, monkeypatch))
     assert calls["hooks"] == "全套件" and "ScanManifestError" in log
+
+
+# ----- 現行清單：以子行程啟動別的 skill CLI 的測試 -----
+
+REPO = SCRIPTS.parents[3]
+
+
+def _path(directory, stem, suffix="py"):
+    """組出路徑。本檔不寫出完整檔名，否則會成為該檔的參照者，使 worktree 套件少跑耦合測試檔或不退回全套件。"""
+    return f".claude/{directory}/{stem}.{suffix}"
+
+
+LIB_FILE = _path("lib", "dispatch_tracker")
+TICKET_COMMANDS = "skills/ticket/ticket_system/commands"
+# (測試檔, 所屬套件, 被啟動 CLI 的一個程式檔)
+CLI_TESTS = [
+    (_path("skills/version-release/tests", "test_finish_keep_id"), "skill:version-release", _path(TICKET_COMMANDS, "migrate")),
+    (_path("hooks/tests", "test_agent_prompt_length_guard_hook"), "hooks", _path(TICKET_COMMANDS, "track_dispatch_validate")),
+    (_path("skills/ticket/ticket_system/tests", "test_complete_worktree_cleanup"), "skill:ticket",
+     _path("skills/worktree/scripts", "cleanup_command")),
+]
+
+
+# 使用框架的專案自行維護清單內容，框架的檢查不擋專案的合併，故只在上游執行。
+@pytest.mark.skipif(detect_pusher_role(REPO)[0] != "master", reason="現況檢查只在框架上游執行")
+@pytest.mark.parametrize("test, suite, cli_file", CLI_TESTS, ids=[suite for _, suite, _ in CLI_TESTS])
+def test_cli_launching_test_is_selected_by_the_launched_cli(test, suite, cli_file):
+    """以真實清單與真實樹執行；專案沒有安裝測試檔所屬的 skill 時，清單略過該鍵，本案例也略過。"""
+    root = str(REPO)
+    if mg._absent_skill_keys({test: ()}, root):
+        pytest.skip("沒有安裝測試檔所屬的 skill")
+    for changed in (cli_file, LIB_FILE):
+        assert test in mg.scanning_tests([changed], root), changed
+        assert suite in mg.select_suites([changed], root), changed
+    assert test not in mg.scanning_tests([_path("skills/spec", "SKILL", "md")], root)
 
 
 # ----- 命令入口 -----

@@ -1254,3 +1254,51 @@ class TestSyncRightAfterEachWrite:
         monkeypatch.setattr(mc, "_sync_shared_checkout", flaky)
         out, _ = self.run_batch(repo)
         assert out.ok and len(merge_subjects(repo)) == 3 and len(calls) >= 2
+
+
+# ---------- 整批紅燈的沿用：成員未變且 main 只被豁免路徑推進 ----------
+
+class TestChainRedReuse:
+    """四張成批、肇因在第四張；前綴 t1、t2 綠燈後、寫入前 main 被推進，重試時整條鏈不必再測。"""
+
+    def run_batch(self, repo, advance, leaves=False, cause=mc.CAUSE_OTHER):
+        for i in (1, 2, 3, 4):
+            make_branch(repo, f"feat/t{i}", [f"lib/f{i}.txt"])
+        checked, whole, refused = [], [], []
+
+        def changed(commit, n):
+            return git(repo, "show", f"{commit}:lib/f{n}.txt") != "base"
+
+        def check(commit, ref, old, attempt):
+            checked.append(commit)
+            if changed(commit, 1) and changed(commit, 4):
+                whole.append(commit)
+            if len(checked) == 2:
+                commit_file(repo, advance, "x\n", "advance")
+            if changed(commit, 4):
+                return mc.CheckResult(False, "[flutter] 紅燈", mc.KIND_RED, cause)
+            return mc.CheckResult(True)
+
+        out = mc.merge_branch_cas(
+            "feat/t1", repo=str(repo), pre_merge_check=check, exempt_paths=mg.is_reuse_exempt,
+            batch=hooks_for(repo, ["feat/t2", "feat/t3", "feat/t4"], refused=refused,
+                            alive=lambda i: not (leaves and len(checked) >= 2 and i.branch == "feat/t3")))
+        assert out.ok, out.error
+        assert [b for b, _ in refused] == ["feat/t4"] and git(repo, "show", "main:lib/f4.txt") == "base"
+        assert git(repo, "show", "main:lib/f3.txt") == ("base" if leaves else "feat/t3")
+        return len(whole)
+
+    TICKET = "docs/work-logs/v1/tickets/1.0.0-W1-001.md"
+
+    def test_exempt_advance_reuses_the_red_chain(self, repo, capsys):
+        assert self.run_batch(repo, self.TICKET) == 1
+        assert capsys.readouterr().err.count(mc.RED_CHAIN_REUSED) == 1
+
+    def test_other_advance_rechecks(self, repo):
+        assert self.run_batch(repo, "docs/other.md") == 2
+
+    def test_departed_member_rechecks(self, repo):
+        assert self.run_batch(repo, self.TICKET, leaves=True) == 2
+
+    def test_state_pollution_is_not_reused(self, repo):
+        assert self.run_batch(repo, self.TICKET, cause=mc.CAUSE_STATE_POLLUTION) == 2

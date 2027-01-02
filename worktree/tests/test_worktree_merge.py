@@ -356,6 +356,12 @@ def _ticket_md(status: str, what: str = "修正某功能") -> str:
 class TestTicketStatusSource:
     """合併前 completed 檢查讀 ticket show -r 的 frontmatter（3.1.0-W1-049）"""
 
+    @pytest.fixture(autouse=True)
+    def _project(self, tmp_path):
+        """假專案根：run_skill_cli 需找得到 ticket skill 目錄。"""
+        self.root = tmp_path
+        (tmp_path / ".claude" / "skills" / "ticket").mkdir(parents=True)
+
     def _fake_cli(self, monkeypatch, rc=0, stdout="", stderr="", raise_exc=None):
         import subprocess as sp
         import worktree_manager as wm
@@ -367,7 +373,7 @@ class TestTicketStatusSource:
                 raise raise_exc
             return sp.CompletedProcess(argv, rc, stdout=stdout, stderr=stderr)
 
-        monkeypatch.setattr(wm, "get_project_root", lambda: "/repo")  # 免得其 git 呼叫落入替身
+        monkeypatch.setattr(wm, "get_project_root", lambda: str(self.root))  # 免得其 git 呼叫落入替身
         monkeypatch.setattr(wm.subprocess, "run", run)
         return calls
 
@@ -381,7 +387,10 @@ class TestTicketStatusSource:
     def test_completed_ticket_passes(self, monkeypatch):
         calls = self._fake_cli(monkeypatch, stdout=_ticket_md("completed"))
         assert _merge_validate_ticket_status("0.1.1-W9-002") == (True, "")
-        assert calls == [["ticket", "show", "0.1.1-W9-002", "-r"]]
+        skill = str((self.root / ".claude" / "skills" / "ticket").resolve())
+        assert calls == [
+            ["uv", "run", "--quiet", "--project", skill, "ticket", "show", "0.1.1-W9-002", "-r"]
+        ]
 
     def test_status_word_in_other_fields_not_misread(self, monkeypatch):
         """what／why／內文含 status 字樣時，只取 frontmatter 頂層 status 鍵。"""

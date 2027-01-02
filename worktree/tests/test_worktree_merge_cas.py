@@ -492,3 +492,201 @@ class TestExemptWallClockStartsAfterFirstExempt:
         status, _, attempts = self._run(monkeypatch, [0.0] * (mc._EXEMPT_RETRY_MAX + 3))
 
         assert status == "abort" and attempts == mc._EXEMPT_RETRY_MAX + 1
+
+
+# ===== 版本主日誌只新增行的衝突自動保留兩邊 =====
+
+MAIN_LOG = "docs/work-logs/v4/v4.1/v4.1.0/v4.1.0-main.md"
+LOG_BASE = ["# log\n", "\n", "## 2027-01-01\n", "\n", "- done 0\n"]
+
+
+def put(repo, files, msg):
+    """寫入 {路徑: 行清單} 並提交一個 commit。"""
+    for name, lines in files.items():
+        path = repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(lines))
+        git(repo, "add", name)
+    git(repo, "commit", "-m", msg)
+
+
+def fork(repo, base, ours, theirs):
+    """base 提交於 main；theirs 提交於 feat，ours 提交於 main。"""
+    if base:
+        put(repo, base, "base")
+    git(repo, "checkout", "-b", "feat")
+    put(repo, theirs, "theirs")
+    git(repo, "checkout", "main")
+    put(repo, ours, "ours")
+
+
+def fork_log(repo, ours, theirs, base=LOG_BASE):
+    fork(repo, {MAIN_LOG: base}, {MAIN_LOG: ours}, {MAIN_LOG: theirs})
+
+
+def append_branches(repo, names=("one", "two")):
+    """各分支在主日誌檔尾追加自己的一行結案紀錄。"""
+    put(repo, {MAIN_LOG: LOG_BASE}, "base log")
+    for name in names:
+        git(repo, "checkout", "-b", name, "main")
+        put(repo, {MAIN_LOG: LOG_BASE + [f"- done {name}\n"]}, name)
+    git(repo, "checkout", "main")
+
+
+def log_lines(repo):
+    return (repo / MAIN_LOG).read_text().splitlines()
+
+
+def merged_lines(repo):
+    out = wm.merge_branch_cas("feat", repo=str(repo))
+    assert out.ok, out.error
+    return log_lines(repo)
+
+
+def assert_conflict(repo):
+    before = head(repo)
+    assert "衝突" in mc.precheck_merge_conflict("feat", "main", str(repo))
+    out = wm.merge_branch_cas("feat", repo=str(repo))
+    assert not out.ok and "衝突" in out.error
+    assert head(repo) == before
+    no_merge_state(repo)
+
+
+class TestWorklogUnion:
+    def test_two_branches_append_then_both_land(self, repo):
+        append_branches(repo)
+
+        assert wm.merge_branch_cas("one", repo=str(repo)).ok
+        assert mc.precheck_merge_conflict("two", "main", str(repo)) == ""
+        out = wm.merge_branch_cas("two", repo=str(repo))
+
+        assert out.ok, out.error
+        assert log_lines(repo).count("- done one") == 1
+        assert log_lines(repo).count("- done two") == 1
+        assert git(repo, "status", "--porcelain") == ""
+
+    def test_batch_follower_not_dropped(self, repo):
+        append_branches(repo)
+        dropped = []
+        item = mc.BatchItem("two", git(repo, "rev-parse", "two"), "Merge two")
+
+        out = mc.merge_branch_cas("one", repo=str(repo), batch=mc.BatchHooks(
+            collect=lambda: [item], on_dropped=lambda i: dropped.append(i.branch)))
+
+        assert out.ok and dropped == []
+        assert log_lines(repo).count("- done one") == 1
+        assert log_lines(repo).count("- done two") == 1
+
+    def test_rewriting_same_existing_line_conflicts(self, repo):
+        fork_log(repo, LOG_BASE[:-1] + ["- ours\n"], LOG_BASE[:-1] + ["- theirs\n"])
+
+        assert_conflict(repo)
+
+    def test_other_file_also_conflicting(self, repo):
+        fork(repo, {MAIN_LOG: LOG_BASE},
+             {MAIN_LOG: LOG_BASE + ["- A\n"], "a.txt": ["ours\n"]},
+             {MAIN_LOG: LOG_BASE + ["- B\n"], "a.txt": ["theirs\n"]})
+
+        assert_conflict(repo)
+
+    def test_both_sides_create_log(self, repo):
+        fork(repo, None, {MAIN_LOG: ["- A\n"]}, {MAIN_LOG: ["- B\n"]})
+
+        assert_conflict(repo)
+
+    def test_non_main_log_path_conflicts(self, repo):
+        name = "docs/work-logs/v4/notes.md"
+        fork(repo, {name: LOG_BASE}, {name: LOG_BASE + ["- A\n"]}, {name: LOG_BASE + ["- B\n"]})
+
+        assert_conflict(repo)
+
+    @pytest.mark.parametrize("line", ["======== title\n", "=======\n"], ids=["eight", "seven"])
+    def test_rewriting_marker_like_line_conflicts(self, repo, line):
+        base = LOG_BASE + [line]
+        fork_log(repo, LOG_BASE + [line.rstrip("\n") + " ours\n"],
+                 LOG_BASE + [line.rstrip("\n") + " theirs\n"], base=base)
+
+        assert_conflict(repo)
+
+
+class TestWorklogUnionReadFailure:
+    """放行所需的讀取或查詢失敗時照衝突中止。"""
+
+    @pytest.mark.parametrize("failing", ["cat-file", "merge.conflictStyle=diff3", "core.attributesFile="])
+    def test_git_failure_keeps_conflict(self, repo, failing):
+        fork_log(repo, LOG_BASE + ["- A\n"], LOG_BASE + ["- B\n"])
+        real = mc._git_raw
+
+        def patched(args, repo_path, input_bytes=None):
+            if any(arg.startswith(failing) for arg in args):
+                return subprocess.CompletedProcess(args, 128, b"", b"boom")
+            return real(args, repo_path, input_bytes)
+
+        mc._git_raw = patched
+
+        assert_conflict(repo)
+
+    def test_log_deleted_on_one_side_conflicts(self, repo):
+        put(repo, {MAIN_LOG: LOG_BASE}, "base log")
+        git(repo, "checkout", "-b", "feat")
+        put(repo, {MAIN_LOG: LOG_BASE + ["- B\n"]}, "theirs")
+        git(repo, "checkout", "main")
+        git(repo, "rm", "-q", MAIN_LOG)
+        git(repo, "commit", "-m", "delete log")
+
+        assert_conflict(repo)
+
+
+def same_added_lines():
+    return (LOG_BASE + ["- A\n", "- X\n", "- A2\n"], LOG_BASE + ["- B\n", "- X\n", "- B2\n"])
+
+
+def interleaved_sections():
+    """兩邊各新增一段：標題不同，段內 4 行相同。"""
+    shared = [f"- item {i}\n" for i in range(4)]
+    return tuple(LOG_BASE + [title] + shared for title in ("## ours\n", "## theirs\n"))
+
+
+def disable_overlap_checks(monkeypatch):
+    monkeypatch.setattr(mc, "_added_lines_collide", lambda *_a: False, raising=False)
+    monkeypatch.setattr(mc, "_hunk_sides_collide", lambda *_a: False, raising=False)
+
+
+class TestWorklogUnionOverlap:
+    @pytest.mark.parametrize("sides", [same_added_lines, interleaved_sections])
+    def test_shared_added_lines_conflict(self, repo, sides):
+        fork_log(repo, *sides())
+
+        assert_conflict(repo)
+
+    def test_without_overlap_checks_shared_line_is_duplicated(self, repo, monkeypatch):
+        fork_log(repo, *same_added_lines())
+        disable_overlap_checks(monkeypatch)
+
+        assert merged_lines(repo).count("- X") == 2
+
+    def test_without_overlap_checks_sections_interleave(self, repo, monkeypatch):
+        fork_log(repo, *interleaved_sections())
+        disable_overlap_checks(monkeypatch)
+
+        lines = merged_lines(repo)
+
+        # 兩個標題之後不是各自完整的 4 行
+        assert lines.count("- item 0") < 2 or abs(lines.index("## ours") - lines.index("## theirs")) < 5
+
+    @staticmethod
+    def _fork_moved_line(repo):
+        base = ["# log\n", "- m\n", "- k1\n", "- k2\n", "- k3\n"]
+        moved = ["# log\n", "- k1\n", "- k2\n", "- k3\n", "- m\n", "- A\n"]
+        fork_log(repo, moved, base + ["- m\n", "- B\n"], base=base)
+
+    def test_moved_line_conflicts(self, repo):
+        self._fork_moved_line(repo)
+
+        assert_conflict(repo)
+
+    def test_without_hunk_check_moved_line_is_lost(self, repo, monkeypatch):
+        self._fork_moved_line(repo)
+        monkeypatch.setattr(mc, "_hunk_sides_collide", lambda *_a: False, raising=False)
+
+        assert merged_lines(repo).count("- m") == 1

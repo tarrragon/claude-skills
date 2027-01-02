@@ -247,6 +247,122 @@ class TestTrigger:
         assert isinstance(mg.MergeGate(str(repo)).periodic, mg.PeriodicSuite)
 
 
+# ---------- 觸發計數：只算改到豁免清單以外路徑的提交 ----------
+
+TICKET = "docs/work-logs/v9/v9.9/v9.9.9/tickets/9.9.9-W1-001.md"
+
+
+def commit_paths(repo, files, message="edit"):
+    """在 main 直接提交一筆，files 為 {路徑: 內容}，內容 None 表示刪除該檔。"""
+    for name, text in files.items():
+        if text is None:
+            (repo / name).unlink()
+        else:
+            write(repo, name, text)
+    git(repo, "add", "-A", "--", *files)
+    git(repo, "commit", "-q", "-m", message)
+
+
+def commit_tickets(repo, count):
+    """只改票面的提交 count 筆；內容以目前提交數區分，重複呼叫也不會沒有改動可提交。"""
+    for _ in range(count):
+        commit_paths(repo, {TICKET: git(repo, "rev-list", "--count", "HEAD") + "\n"})
+
+
+class TestEffectiveMerges:
+    def test_twenty_ticket_commits_do_not_trigger(self, repo):
+        baseline(repo)
+        commit_tickets(repo, 20)
+        ps = periodic(repo, idle=True)
+        assert ps.maybe_trigger() is None
+        assert (ps.pending_count(), ps.pending_commits()) == (0, 20)
+
+    def test_eight_merges_among_ticket_commits_are_forced(self, repo):
+        baseline(repo)
+        for i in range(8):
+            commit_tickets(repo, 2 if i < 4 else 3)
+            merge_change(repo, i + 1, f"lib/n{i}.txt", "x\n")
+        ps = periodic(repo, idle=False)
+        assert (ps.pending_count(), ps.pending_commits()) == (8, 28)
+        assert ps.maybe_trigger() == mg.TRIGGER_FORCED
+
+    def test_four_merges_among_ticket_commits_run_when_idle(self, repo):
+        baseline(repo)
+        for i in range(4):
+            commit_tickets(repo, 1)
+            merge_change(repo, i + 1, f"lib/n{i}.txt", "x\n")
+        assert periodic(repo, idle=True).maybe_trigger() == mg.TRIGGER_IDLE
+
+    @pytest.mark.parametrize("files, expected", [
+        ({TICKET: "x\n", FOO: "VALUE = 2\n"}, 1),  # 同時改票面與框架檔
+        ({"lib/a.txt": None}, 1),  # 刪除
+        ({"docs/work-logs/v9/v9.9/v9.9.9/v9.9.9-main.md": "x\n"}, 0),
+        ({"docs/中文.md": "x\n"}, 1),
+    ])
+    def test_single_commit(self, repo, files, expected):
+        baseline(repo)
+        commit_paths(repo, files)
+        assert periodic(repo).pending_count() == expected
+
+    def test_rename_into_exempt_path_counts_the_removed_side(self, repo):
+        baseline(repo)
+        (repo / TICKET).parent.mkdir(parents=True)
+        git(repo, "mv", "lib/a.txt", TICKET)
+        git(repo, "commit", "-q", "-m", "mv")
+        assert periodic(repo).pending_count() == 1
+
+    def test_empty_commit_is_not_counted(self, repo):
+        baseline(repo)
+        git(repo, "commit", "-q", "--allow-empty", "-m", "empty")
+        merge_change(repo, 1, TICKET, "x\n")  # 只帶入票面的合併提交
+        ps = periodic(repo)
+        assert (ps.pending_count(), ps.pending_commits()) == (0, 2)
+
+    def test_git_config_does_not_hide_merges(self, repo):
+        baseline(repo)
+        git(repo, "config", "log.diffMerges", "off")
+        git(repo, "config", "diff.renames", "copies")
+        merge_change(repo, 1, "lib/n1.txt", "x\n")
+        assert periodic(repo).pending_count() == 1
+
+    def test_git_log_failure_is_conservative(self, repo, monkeypatch):
+        baseline(repo)
+        real = gp._git
+
+        def fail_log(args, cwd):
+            return subprocess.CompletedProcess(args, 128, b"", b"") if "log" in args else real(args, cwd)
+
+        monkeypatch.setattr(gp, "_git", fail_log)
+        assert periodic(repo, idle=False).decide() == mg.TRIGGER_UNKNOWN
+
+    def test_status_prints_both_counts(self, repo, capsys):
+        baseline(repo)
+        commit_tickets(repo, 2)
+        merge_change(repo, 1, "lib/n1.txt", "x\n")
+        capsys.readouterr()
+        assert mg.main(["periodic-status", "--repo", str(repo)]) == 0
+        status = json.loads(capsys.readouterr().out)
+        assert (status["pending"], status["commits"], status["decision"]) == (1, 3, None)
+
+    def test_single_fix_merge_still_reruns_blocked_suite(self, repo):
+        _red_history(repo)
+        periodic(repo).run()
+        commit_tickets(repo, 3)
+        assert periodic(repo, idle=False).decide() is None
+        merge_change(repo, 9, FOO, "VALUE = 1\n")
+        ps = periodic(repo, idle=False)
+        assert ps.pending_count() == 1 and ps.decide() == mg.TRIGGER_BLOCKED
+
+    def test_bisect_still_names_the_culprit_among_ticket_commits(self, repo):
+        baseline(repo)
+        commit_tickets(repo, 3)
+        merge_change(repo, 1, "lib/n1.txt", "x\n")
+        culprit = merge_change(repo, 2, FOO, "VALUE = 1  # BROKEN\n")
+        commit_tickets(repo, 3)
+        assert periodic(repo).run()["result"] == "red"
+        assert read_state(repo)["blocked"]["skill:foo"]["culprit"] == culprit
+
+
 # ---------- 執行中殘留（acceptance 4） ----------
 
 def _dead_pid():

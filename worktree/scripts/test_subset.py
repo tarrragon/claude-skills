@@ -37,6 +37,8 @@ _SOURCE_SCAN_ROOT = ".claude"
 _PY_IMPORT = re.compile(
     r"^\s*(?:from\s+([.\w]+)\s+import\s+(\((?:[^()#]|#[^\n]*\n)*\)|(?:\\\n|[^\n#])+)|import\s+([^\n#]+))", re.MULTILINE)
 _IMPORT_NOISE = re.compile(r"#[^\n]*|[()\\]")
+# 字串載入框架 lib；引數為變數或 f-string 時比不中，由定期全套件補償
+_DYNAMIC_LIB = re.compile(r"""load_claude_lib\(\s*["']([\w.]+)["']""")
 
 
 def scan_sources(root: str, read_text: Optional[Callable[[Path], str]] = None) -> tuple:
@@ -100,7 +102,9 @@ def build_reverse_imports(texts: dict) -> dict:
             index.setdefault(name, set()).add(p)
     rev = {}
     for p, text in texts.items():
-        for mod in _parse_imports(text, p):
+        # 字串載入只加在匯入圖，不加在 _parse_imports：後者另決定耦合測試檔，計入會使整套件無法收窄
+        loaded = {f"lib.{name}" for name in _DYNAMIC_LIB.findall(text)}
+        for mod in _parse_imports(text, p) | loaded:
             for dep in index.get(mod, ()):
                 if dep != p:
                     rev.setdefault(dep, set()).add(p)

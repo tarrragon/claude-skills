@@ -40,7 +40,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "hooks"))
 
 from lib.command_target import git_targets
-from lib.git_command_parse import contains_git_word, find_git_invocations
+from lib.git_command_parse import contains_git_word, find_git_invocations, normalize_msys_path
 from lib import (
     setup_hook_logging,
     run_hook_safely,
@@ -259,7 +259,7 @@ def _extract_remove_targets(
         return targets
     invocations = find_git_invocations(command, {"worktree"})
     if invocations is None:
-        targets = [(p, None) for p in _regex_fallback_paths(command)]
+        targets = [(normalize_msys_path(p), None) for p in _regex_fallback_paths(command)]
         logger.warning(
             "無法解析命令（長度 %d），退回正則擷取 %d 個路徑", len(command), len(targets)
         )
@@ -269,7 +269,7 @@ def _extract_remove_targets(
     for inv, (path, directory) in zip(removals, _proven_removals(command, start, len(removals))):
         path = path or _first_operand(inv.args[1:])
         if path is not None:
-            targets.append(_locate(path, directory, inv, start))
+            targets.append(_locate(normalize_msys_path(path), directory, inv, start))
     logger.debug("解析到 %d 個 remove 目標：%s", len(targets), targets)
     return targets
 

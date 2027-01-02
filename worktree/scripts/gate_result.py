@@ -349,6 +349,22 @@ def failed_names_note(output: str) -> str:
     return f"；失敗：{'、'.join(names[:_FAILED_NAMES_SHOWN])}（共 {len(names)} 個）"
 
 
+_SHORT_SUMMARY_HEADER = re.compile(r"^=+ short test summary info =+\s*$")
+
+
+def failed_test_paths(output: str) -> Optional[list]:
+    """pytest 摘要段列出的失敗測試檔（輸出內的原樣路徑，去重、依出現順序）；沒有摘要段或段內沒有失敗行時回 None。
+
+    只讀第一個 `short test summary info` 標題行之後：擷取日誌也會有以 `ERROR ` 開頭的行，都印在標題之前。
+    """
+    lines = iter(output.splitlines())
+    if not any(_SHORT_SUMMARY_HEADER.match(line) for line in lines):  # any 停在標題行，lines 剩下標題之後的行
+        return None
+    found = [line.split(" ", 1)[1].split(" - ", 1)[0].split("::", 1)[0].strip()
+             for line in lines if line.startswith(("FAILED ", "ERROR "))]
+    return list(dict.fromkeys(found)) or None
+
+
 def summarize_output(output: str, summary: Optional["re.Pattern"] = None, rc: Optional[int] = None) -> str:
     """彙總全部測試摘要行，任一檔失敗即以失敗為準（多檔輸出不取最後一個通過行）；取不到回傳「無摘要」。
 

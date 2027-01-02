@@ -9,12 +9,16 @@ MergeOutcome 為結果。_sleep／_clock 是測試接縫，只在本模組替換
 import contextlib
 import errno
 import os
+import re
 import shlex
 import stat
 import subprocess
 import sys
+import tempfile
 import time
+from collections import Counter
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, ContextManager, NamedTuple, Optional
 
 try:
@@ -310,13 +314,129 @@ def _resolve_commit(ref: str, repo: str) -> tuple[bool, str]:
     return _git_out(["rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"], repo)
 
 
+# ===== 版本主日誌只新增行的衝突：保留兩邊 =====
+# 各線結案都在主日誌同一位置追加一行，合併必定文字衝突。只在下列條件全部成立時以 union 重算；
+# 任一條件不成立、或讀取失敗，一律照原本的衝突中止。
+
+_WORKLOG_MAIN_PATH = re.compile(r"docs/work-logs/(?:[^/]+/)*v[^/]+-main\.md")
+_WORKLOG_UNION_ATTRIBUTE = "docs/work-logs/**/v*-main.md merge=union\n"
+_OURS_MARKER = b"<<<<<<< "
+_BASE_MARKER = b"||||||| "
+_SPLIT_MARKER = b"======="
+_THEIRS_MARKER = b">>>>>>> "
+
+
+def _conflict_stages(entries: list) -> dict:
+    """merge-tree -z 的衝突項（「mode oid stage<TAB>路徑」）整理成 {路徑: {stage: oid}}。"""
+    stages: dict = {}
+    for entry in entries:
+        meta, path = entry.decode("utf-8", "replace").split("\t", 1)
+        _, oid, stage = meta.split()
+        stages.setdefault(path, {})[stage] = oid
+    return stages
+
+
+def _blob_lines(repo: str, spec: str) -> Optional[list]:
+    """讀出物件內容的各行（去掉行尾 CR）；讀取失敗回 None。"""
+    proc = _git_raw(["cat-file", "blob", spec], repo)
+    if proc.returncode != 0:
+        sys.stderr.write(f"[WARNING] 主日誌衝突內容讀取失敗（{spec}），照衝突處理："
+                         f"{proc.stderr.decode('utf-8', 'replace').strip()}\n")
+        return None
+    return [line.rstrip(b"\r") for line in proc.stdout.split(b"\n")]
+
+
+def _looks_like_marker(line: bytes) -> bool:
+    return line == _SPLIT_MARKER or line.startswith((_OURS_MARKER, _BASE_MARKER, _THEIRS_MARKER))
+
+
+def _added_lines_collide(base: list, ours: list, theirs: list) -> bool:
+    """兩邊各自相對共同祖先新增的行（整檔出現次數相減）是否有相同的非空行。"""
+    shared = (Counter(ours) - Counter(base)) & (Counter(theirs) - Counter(base))
+    return any(shared)
+
+
+def _hunk_sides_collide(ours: list, theirs: list) -> bool:
+    """同一段衝突的兩邊是否有相同的非空行（整檔計算看不到搬移既有行的情形）。"""
+    return any(set(ours) & set(theirs))
+
+
+def _stages_allow_union(repo: str, stages: dict) -> bool:
+    """單一衝突檔：三個 stage 都在、都沒有與衝突標記同形的行、兩邊新增的行不相同。"""
+    if set(stages) != {"1", "2", "3"}:
+        return False
+    sides = [_blob_lines(repo, stages[stage]) for stage in ("1", "2", "3")]
+    if any(lines is None or any(map(_looks_like_marker, lines)) for lines in sides):
+        return False
+    return not _added_lines_collide(*sides)
+
+
+def _hunks_allow_union(lines: list) -> bool:
+    """diff3 內容：至少一段衝突，每段的共同祖先為空，且兩邊沒有相同的非空行。"""
+    hunks, ours, theirs, section = 0, [], [], ""
+    for index, line in enumerate(lines):
+        if line.startswith(_OURS_MARKER):
+            ours, theirs, section = [], [], "ours"
+        elif line.startswith(_BASE_MARKER):
+            if lines[index + 1:index + 2] != [_SPLIT_MARKER]:
+                return False
+            hunks, section = hunks + 1, "base"
+        elif line == _SPLIT_MARKER and section == "base":
+            section = "theirs"
+        elif line.startswith(_THEIRS_MARKER):
+            if _hunk_sides_collide(ours, theirs):
+                return False
+            section = ""
+        elif section == "ours":
+            ours.append(line)
+        elif section == "theirs":
+            theirs.append(line)
+    return hunks > 0
+
+
+def _diff3_allows_union(old_head: str, branch_sha: str, repo: str, paths: list) -> bool:
+    proc = _git_raw(["-c", "merge.conflictStyle=diff3", "merge-tree", "--write-tree", "-z",
+                     old_head, branch_sha], repo)
+    if proc.returncode != 1:
+        return False
+    tree = proc.stdout.split(_NUL)[0].decode()
+    contents = (_blob_lines(repo, f"{tree}:{path}") for path in paths)
+    return all(lines is not None and _hunks_allow_union(lines) for lines in contents)
+
+
+def _union_worklog_tree(old_head: str, branch_sha: str, repo: str, entries: list) -> Optional[str]:
+    """衝突只在版本主日誌且兩邊都只新增不同的行時，回傳保留兩邊的 tree；否則 None。"""
+    stages = _conflict_stages(entries)
+    if not stages or not all(_WORKLOG_MAIN_PATH.fullmatch(path) for path in stages):
+        return None
+    if not all(_stages_allow_union(repo, by_stage) for by_stage in stages.values()):
+        return None
+    if not _diff3_allows_union(old_head, branch_sha, repo, list(stages)):
+        return None
+    with tempfile.TemporaryDirectory() as tmp:
+        attributes = Path(tmp) / "attributes"
+        attributes.write_text(_WORKLOG_UNION_ATTRIBUTE, encoding="utf-8")
+        proc = _git_raw(["-c", f"core.attributesFile={attributes.as_posix()}", "merge-tree",
+                         "--write-tree", "-z", old_head, branch_sha], repo)
+    if proc.returncode != 0:
+        return None
+    _emit_cas_line("", f"[merge-cas] 版本主日誌只新增行的衝突已保留兩邊：{', '.join(stages)}")
+    return proc.stdout.split(_NUL)[0].decode()
+
+
 def _compute_merge_tree(old_head: str, branch_sha: str, repo: str) -> tuple[bool, str]:
-    """三方合併得到 tree；文字衝突或其他失敗回傳 (False, 說明)。不碰任何 index。"""
+    """三方合併得到 tree；文字衝突或其他失敗回傳 (False, 說明)。不碰任何 index。
+
+    版本主日誌只新增行的衝突例外，見 _union_worklog_tree。
+    """
     proc = _git_raw(["merge-tree", "--write-tree", "-z", old_head, branch_sha], repo)
     parts = proc.stdout.split(_NUL)
     if proc.returncode == 0:
         return True, parts[0].decode()
     if proc.returncode == 1:
+        tree = _union_worklog_tree(old_head, branch_sha, repo, parts[1:parts.index(b"", 1)])
+        if tree is not None:
+            return True, tree
         detail = " ".join(p.decode("utf-8", "replace") for p in parts[1:] if p)
         return False, MergeMessages.CAS_CONFLICT.format(detail=detail[:_CONFLICT_DETAIL_MAX_CHARS])
     return False, proc.stderr.decode("utf-8", "replace").strip() or MergeMessages.CAS_MERGE_TREE_FAILED
@@ -694,6 +814,9 @@ BATCH_REF_UNRESOLVED = "批次合併無法解析 {ref}"
 BATCH_LEADER_FAILED = "批次合併例外，領導者與跟隨者各自退回單跑：{error}"
 
 
+RED_CHAIN_REUSED = "[merge-cas] 沿用整批紅燈｜成員未變，main 只被豁免路徑推進"
+
+
 class _BatchRun:
     """批次合併：在 base 上為每張建一個 merge commit 成鏈（各用自己的訊息），先測後寫。
 
@@ -709,6 +832,8 @@ class _BatchRun:
         self.moved_by_exempt = False
         self.reuse_green = False
         self.green_units: list = []  # 整鏈綠燈時的成員（依序）；僅豁免推進且成員與順序相同的重試可沿用
+        self.red_units: list = []  # 整鏈紅燈時的成員（依序）；沿用條件同 green_units
+        self.red_verdict: Optional[SuiteVerdict] = None
         self.pending = list(units)
         self.leader = units[0]
         self.repo, self.ref, self.check, self.hooks = repo, f"refs/heads/{base}", check, hooks
@@ -732,6 +857,7 @@ class _BatchRun:
         if not self.free_pending:  # 上一次失敗僅因豁免路徑推進者不計入 max_retries
             self.charged += 1
             self.green_units = []
+            self.red_units, self.red_verdict = [], None
         self.free_pending = False
         if self.max_retries is not None and self.charged > self.max_retries + 1:
             self.box["cause"] = CAUSE_CAS_EXHAUSTED
@@ -831,12 +957,18 @@ class _BatchRun:
         lo, hi = 0, len(units)
         if self.reuse_green and units == self.green_units:  # 有成員離場即是沒測過的組合，須重新檢查
             return self._write(units, commits, lo, hi)
-        red = self._check(commits, hi, lo)
+        if self.reuse_green and self.red_verdict is not None and units == self.red_units:
+            red = self.red_verdict
+            _emit_cas_line(self.repo, RED_CHAIN_REUSED)
+        else:
+            red = self._check(commits, hi, lo)
         if red.kind == KIND_GREEN:
             self.green_units = list(units)
             return self._write(units, commits, lo, hi)
         if has_no_result(red.kind):
             return self._abandon(units, lo, red)
+        if red.kind == KIND_RED and red.cause != CAUSE_STATE_POLLUTION:  # 狀態污染不是套件結果，重試時重新檢查
+            self.red_units, self.red_verdict = list(units), red
         while True:
             if hi == lo + 1:
                 return self._reject(units, hi, red)

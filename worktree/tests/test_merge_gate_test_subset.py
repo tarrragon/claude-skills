@@ -143,3 +143,38 @@ def test_scan_sources_skips_worktrees_and_venv(root):
     paths, texts = mg.scan_sources(str(root))
     assert not any("/worktrees/" in p or "/.venv/" in p for p in paths)
     assert VERSION in texts and VERSION in paths
+
+
+LIB_ALPHA = ".claude/lib/alpha_mod.py"
+T_ALPHA = f"{TESTS}/test_loads_alpha.py"
+T_BETA = f"{TESTS}/test_loads_beta.py"
+T_VAR = f"{TESTS}/test_loads_by_variable.py"
+
+
+def test_string_load_counts_as_import_edge(root):
+    """load_claude_lib("<模組>") 算匯入 lib.<模組>；引數為變數或 f-string 時不產生邊。"""
+    write(root, LIB_ALPHA, "X = 1\n")
+    write(root, ".claude/lib/beta_mod.py", "Y = 1\n")
+    write(root, f"{PKG}/mid_alpha.py", 'm = load_claude_lib("alpha_mod")\n')
+    write(root, f"{PKG}/mid_beta.py", "m = load_claude_lib(\n    'beta_mod',  # 說明\n)\n")
+    write(root, f"{PKG}/mid_var.py",
+          'n = "alpha_" + "mod"\nm = load_claude_lib(n)\nk = load_claude_lib(f"{n}")\n')
+    write(root, T_ALPHA, "from demo_sys.mid_alpha import m\n")
+    write(root, T_BETA, "from demo_sys.mid_beta import m\n")
+    write(root, T_VAR, "from demo_sys.mid_var import m\n")
+    got = sel(root, [LIB_ALPHA], depth=2)
+    assert T_ALPHA in got
+    assert T_BETA not in got
+    assert T_VAR not in got
+
+
+def test_string_load_does_not_change_coupled_files():
+    """耦合測試檔只看匯入陳述式：字串載入的 conftest 與測試不計入，否則整套件無法收窄。"""
+    loaded = 'm = load_claude_lib("alpha_mod")\n'
+    imported = f"{TESTS}/test_imports_alpha.py"
+    texts = {
+        f"{TESTS}/conftest.py": loaded,
+        T_ALPHA: loaded,
+        imported: "from lib import alpha_mod\n",
+    }
+    assert mg.coupled_test_files(texts, (f"{TESTS}/",), {"lib.alpha_mod"}) == [imported]

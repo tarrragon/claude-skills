@@ -474,3 +474,238 @@ class TestCoupledTestsForImportAddedSuite:
         _, _, calls = self._merge(repo, files)
         hooks = [c for c in calls if c[:3] == ["uv", "--directory", ".claude/hooks"]]
         assert hooks and not listed_tests(hooks[0])
+
+
+# ---------- 批次內紅過的測試檔：本批後續每次檢查都加跑 ----------
+
+NOTE = ".claude/hooks/note.md"  # 肇因檔：只選中 hooks 套件，單獨選檔選不到 T_CREATE
+DOC = "docs/guide.md"  # 不在任何套件範圍
+OTHER_MODULE = f"{PKG}/lib/other.py"  # 選中 demo 套件，但只選到 T_UNRELATED
+TICKET = "docs/work-logs/v1/tickets/1.0.0-W1-001.md"
+SUMMARY = "=================== short test summary info ====================\n"
+RED_CREATE = f"{SUMMARY}FAILED ../skills/demo/tests/test_create_visible.py::test_create - assert False\n1 failed in 0.1s\n"
+
+
+class BatchRepo:
+    """四張以內成批的真 MergeGate；demo 套件收集到 target 且快照內肇因檔含 bad 時紅燈。"""
+
+    def __init__(self, repo, target=T_CREATE, output=RED_CREATE, after_check=None):
+        self.repo, self.target, self.output, self.after_check = repo, target, output, after_check
+        self.names, self.runs, self.checked, self.refused = [], [], [], []
+        self.gate = mg.MergeGate(str(repo), self.run, periodic=StubPeriodic())
+
+    def add(self, name, rel, text):
+        branch_with(self.repo, name, rel, text)
+        self.names.append(name)
+
+    def run(self, argv, cwd):
+        cmd = argv[argv.index("--") + 1:]
+        files = listed_tests(cmd)
+        suite = "demo" if any("skills/demo" in a for a in cmd) else "other"
+        self.runs.append((len(self.checked), suite, files))
+        collected = not files or any(f.endswith(Path(self.target).name) for f in files)
+        broken = any((Path(cwd) / f).is_file() and "bad" in (Path(cwd) / f).read_text() for f in (NOTE, DOC, OTHER_MODULE))
+        if suite == "demo" and collected and broken and (Path(cwd) / self.target).is_file():
+            return 1, self.output
+        return 0, "1 passed in 0.1s"
+
+    def check(self, commit, ref, old, attempt):
+        self.checked.append(commit)
+        result = self.gate(commit, ref, old, attempt)
+        if self.after_check:
+            self.after_check(len(self.checked))
+        return result
+
+    def merge(self):
+        items = [mc.BatchItem(n, git(self.repo, "rev-parse", n), f"Merge {n}") for n in self.names[1:]]
+        hooks = mc.BatchHooks(collect=lambda: items, on_refused=lambda i, _r: self.refused.append(i.branch))
+        out = mc.merge_branch_cas(self.names[0], repo=str(self.repo), pre_merge_check=self.check,
+                                  exempt_paths=mg.is_reuse_exempt, batch=hooks, message=f"Merge {self.names[0]}")
+        if not out.ok:
+            self.refused.insert(0, self.names[0])
+        return out
+
+    def landed(self):
+        return sorted(s.removeprefix("Merge ") for s in git(self.repo, "log", "--merges", "--format=%s", "main").splitlines())
+
+    def demo_runs(self):
+        return [files for _n, suite, files in self.runs if suite == "demo"]
+
+
+def fill(batch, order, culprit=NOTE):
+    """依 order 建分支：c 肇因、v 使 T_CREATE 被選中、其餘字母為不相干的 hooks 改動。"""
+    for name in order:
+        if name == "c":
+            batch.add("c", culprit, "bad\n")
+        elif name == "v":
+            batch.add("v", VERSION, "def suggest():\n    return '3.0'\n")
+        else:
+            batch.add(name, f".claude/hooks/{name}.md", f"{name}\n")
+
+
+def commit_on_main(repo, rel):
+    write(repo, rel, git(repo, "rev-list", "--count", "HEAD") + "\n")
+    git(repo, "add", rel)
+    git(repo, "commit", "-q", "-m", "advance")
+
+
+def slot_refused():
+    outcome = mg.SuiteOutcome(125, "", 0.0)
+    outcome.slot_refused = True
+    return outcome
+
+
+class TestBatchRerunsKnownRedTests:
+    @pytest.mark.parametrize("order", ["cabv", "acbv", "abcv"])
+    def test_culprit_is_refused_and_the_rest_land(self, repo, order):
+        """肇因單獨選檔選不到 T：修正前肇因寫入 main，紅燈記在 v。"""
+        batch = BatchRepo(repo)
+        fill(batch, order)
+        batch.merge()
+        assert batch.refused == ["c"]
+        assert batch.landed() == ["a", "b", "v"]
+        assert "套件 skill:demo 選中 1 檔（含本批紅過 1 檔）" in gate_log(repo)
+
+    def test_culprit_whose_own_subset_misses_the_red_test(self, repo):
+        """肇因選中同一個套件但選不到 T：紅過的檔併入它的子集。"""
+        batch = BatchRepo(repo)
+        fill(batch, "cabv", culprit=OTHER_MODULE)
+        batch.merge()
+        assert batch.refused == ["c"] and batch.landed() == ["a", "b", "v"]
+        assert "套件 skill:demo 選中 2 檔（含本批紅過 1 檔）" in gate_log(repo)
+
+    def test_culprit_outside_every_suite_scope(self, repo):
+        """肇因只改 docs/：單獨檢查時在建快照之前就免跑。"""
+        batch = BatchRepo(repo)
+        fill(batch, "cabv", culprit=DOC)
+        batch.merge()
+        assert batch.refused == ["c"] and batch.landed() == ["a", "b", "v"]
+
+    def test_culprit_in_scan_scope_without_runnable_suite(self, repo):
+        """快照內的免跑返回：清單範圍相符，但該鍵所屬的 skill 沒有安裝，沒有可執行的套件。"""
+        write(repo, mg.MANIFEST_PATH, '{".claude/skills/gone/tests/test_gone.py": ["docs/guide.md"]}\n')
+        git(repo, "add", mg.MANIFEST_PATH)
+        git(repo, "commit", "-q", "-m", "manifest")
+        batch = BatchRepo(repo)
+        fill(batch, "cabv", culprit=DOC)
+        # 前提：肇因單獨檢查時走得到快照內的返回（掃描範圍相符，所以不在建快照之前返回；而沒有選中套件）
+        assert mg._scanned_paths_at(str(repo), "c", [DOC]) == {DOC} and mg.select_suites([DOC], str(repo)) == []
+        batch.merge()
+        assert batch.refused == ["c"] and batch.landed() == ["a", "b", "v"]
+
+    @pytest.mark.parametrize("manifest", [False, True], ids=["before-snapshot", "in-snapshot"])
+    def test_out_of_scope_change_still_skips_without_red(self, repo, capsys, manifest):
+        """對照：沒有紅過的測試時，兩個免跑返回照舊。"""
+        if manifest:
+            write(repo, mg.MANIFEST_PATH, '{".claude/skills/gone/tests/test_gone.py": ["docs/guide.md"]}\n')
+            git(repo, "add", mg.MANIFEST_PATH)
+            git(repo, "commit", "-q", "-m", "manifest")
+        batch = BatchRepo(repo)
+        fill(batch, "c", culprit=DOC)
+        assert batch.merge().ok and batch.runs == [] and "免跑" in capsys.readouterr().out
+
+    def test_last_culprit_after_exempt_advance(self, repo):
+        """前綴 v、a 寫入後 main 被票面推進：剩下的 b、c 都選不到 T。"""
+        def advance(count):
+            if count == 3:  # 鏈尾、前綴 v+a、前綴 b
+                commit_on_main(repo, TICKET)
+
+        batch = BatchRepo(repo, after_check=advance)
+        fill(batch, "vabc")
+        batch.merge()
+        assert batch.refused == ["c"] and batch.landed() == ["a", "b", "v"]
+
+    def test_names_unavailable_runs_the_full_suite_every_time(self, repo):
+        batch = BatchRepo(repo, output="1 failed in 0.1s\n")
+        fill(batch, "cabv")
+        batch.merge()
+        assert batch.refused == ["c"] and batch.landed() == ["a", "b", "v"]
+        assert batch.demo_runs()[1:] and all(files == [] for files in batch.demo_runs()[1:])
+        assert "套件 skill:demo 退回全套件（本批紅燈的測試檔名取不到）" in gate_log(repo)
+        assert batch.gate.red_tests == {"skill:demo": None}
+
+    @pytest.mark.parametrize("skill, named", [("demo2", True), ("demo2", False), ("demo", True)],
+                             ids=["new-skill", "new-skill-names-unavailable", "existing-skill"])
+    def test_red_test_missing_from_the_prefix(self, repo, skill, named):
+        """T 由後半的票新增（連同 skill，或加在既有 skill）：前綴快照沒有它，不加跑，前綴檢查照常完成。"""
+        new = f".claude/skills/{skill}/tests/test_new.py"
+        red = f"{SUMMARY}FAILED ../skills/{skill}/tests/test_new.py::test_n - x\n" if named else "1 failed\n"
+        batch = BatchRepo(repo)
+        fill(batch, "ab")
+        batch.add("n", new, "def test_n():\n    assert False\n")
+        fill(batch, "d")
+        present = []
+
+        def run(argv, cwd):
+            if not any(f"skills/{skill}/" in a for a in argv):
+                return 0, "1 passed"
+            present.append((Path(cwd) / new).is_file())
+            return (1, red) if present[-1] else (0, "1 passed")
+
+        batch.gate.runner = run
+        batch.merge()
+        assert batch.refused == ["n"] and batch.landed() == ["a", "b", "d"]
+        assert present and all(present)
+
+    def test_reuse_only_across_exempt_changes(self, repo, capsys):
+        """紅過的套件再次綠燈後：差異含任何豁免以外的路徑就實跑，只有票面時沿用。"""
+        batch = BatchRepo(repo)
+        fill(batch, "cv")
+        git(repo, "checkout", "-q", "-b", "both", "c")
+        git(repo, "merge", "-q", "--no-edit", "v")
+        base = git(repo, "rev-parse", "main")
+        assert not batch.gate(git(repo, "rev-parse", "both"), "refs/heads/main", base, 1).passed
+        git(repo, "checkout", "-q", "v")
+        runs = []
+        for rel in (".claude/hooks/z.md", TICKET, ".claude/hooks/y.md"):
+            commit_on_main(repo, rel)
+            before = len(batch.demo_runs())
+            assert batch.gate(git(repo, "rev-parse", "HEAD"), "refs/heads/main", base, 1).passed
+            runs.append(len(batch.demo_runs()) - before)
+        assert runs == [1, 0, 1]
+
+    def test_all_green_batch_runs_the_same_files(self, repo):
+        batch = BatchRepo(repo)
+        fill(batch, "abv")
+        assert batch.merge().ok
+        assert len(batch.checked) == 1
+        assert [(suite, files) for _n, suite, files in batch.runs] == [
+            ("other", []), ("demo", ["../skills/demo/tests/test_create_visible.py"])]
+        assert "本批紅過" not in gate_log(repo)
+
+    @pytest.mark.parametrize("outcome", [
+        (124, RED_CREATE), (mg.HANG_RC, RED_CREATE), (1, "[Errno 28] No space left on device\n"),
+        slot_refused(),
+    ], ids=["timeout", "hang", "env-error", "slot-refused"])
+    def test_no_result_is_not_recorded(self, repo, outcome):
+        gate = mg.MergeGate(str(repo), lambda argv, cwd: outcome, periodic=StubPeriodic())
+        result = gate(git(repo, "rev-parse", "feat"), "refs/heads/main", git(repo, "rev-parse", "main"), 1)
+        assert mc.has_no_result(result.kind) and gate.red_tests == {}
+
+
+class TestFailedTestPaths:
+    def test_reads_only_the_summary_section(self):
+        out = ("ERROR root:x.py:1 captured log\nFAILED not/a/test.py::t\n" + SUMMARY
+               + "FAILED tests/test_a.py::test_x[a - b::c] - assert 1\nFAILED tests/test_a.py::test_y\n"
+               + "ERROR ../lib/tests/test_b.py - ImportError: x::y\n2 failed, 1 error in 0.1s\n")
+        assert mg.failed_test_paths(out) == ["tests/test_a.py", "../lib/tests/test_b.py"]
+
+    @pytest.mark.parametrize("out", ["", "FAILED tests/test_a.py::t\n", SUMMARY + "1 failed\n"])
+    def test_none_without_section_or_names(self, out):
+        assert mg.failed_test_paths(out) is None
+
+    @pytest.mark.parametrize("names, expected", [
+        (["tests/test_h.py"], {".claude/hooks/tests/test_h.py"}),
+        (["../lib/tests/test_x.py"], {".claude/lib/tests/test_x.py"}),
+        (["tests/test_h.py", "tests/test_gone.py"], None),
+        (["test_same.py"], None),  # 兩個目錄都有
+        ([""], None),  # 失敗行的 node id 不含檔名
+    ])
+    def test_mapping_to_executed_files(self, repo, names, expected):
+        for folder in ("hooks", "lib"):
+            write(repo, f".claude/{folder}/tests/test_same.py", "def test_s():\n    pass\n")
+        gate = mg.MergeGate(str(repo), periodic=StubPeriodic())
+        gate._note_red("hooks", SUMMARY + "".join(f"FAILED {n}::t\n" for n in names), None, str(repo))
+        assert gate.red_tests == {"hooks": expected}
+        gate._note_red("hooks", SUMMARY + "FAILED tests/test_h.py::t\n", None, str(repo))
+        assert gate.red_tests == {"hooks": expected and {*expected, ".claude/hooks/tests/test_h.py"}}

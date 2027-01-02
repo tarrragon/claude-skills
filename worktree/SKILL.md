@@ -4,7 +4,7 @@ description: "Use this skill for managing git worktrees for Ticket-based develop
 argument-hint: "<subcommand> [args]"
 allowed-tools: Bash, Read, Write, Edit
 metadata:
-  version: 1.14.2
+  version: 1.14.3
 ---
 
 # Worktree Management SKILL
@@ -109,10 +109,10 @@ cc runtime 派發 `isolation: "worktree"` 的 subagent 時自動建立隔離 wor
 
 **快照內跑的是受影響子集，全套件改在 main 上定期跑**（標題沿用「全套件」以保留既有引用錨點）：
 
-- **子集**：hooks、scripts、`skill:<名稱>` 三類 pytest 套件，只跑 `select_test_files` 選出的測試檔。選法是直接參照（匯入或字面提及改動檔，檔名不唯一時接受引號包住的父目錄名與檔名分別出現）加上沿匯入邊往上 2 層；遞移觸及的 conftest 不展開整個目錄。Flutter 與專案宣告套件照舊跑全套件。執行時才列舉檔案的掃描型測試另依 `.claude/config/scan-tests.json` 加選，見 `references/subcommands.md`〈掃描型測試清單〉。
+- **子集**：hooks、scripts、`skill:<名稱>` 三類 pytest 套件，只跑 `select_test_files` 選出的測試檔。選法是直接參照（匯入或字面提及改動檔，檔名不唯一時接受引號包住的父目錄名與檔名分別出現）加上沿匯入邊往上 2 層（含 load_claude_lib 的字串載入）；遞移觸及的 conftest 不展開整個目錄。Flutter 與專案宣告套件照舊跑全套件。執行時才列舉檔案的掃描型測試另依 `.claude/config/scan-tests.json` 加選，見 `references/subcommands.md`〈掃描型測試清單〉。批次檢查紅燈後，本批後續每次檢查都加跑紅過的測試檔，見同檔〈無輸出卡住與未判定〉的「批次紅燈後加跑」。
 - **退回全套件**：選擇函式拋例外、依賴缺席、逾時（120 秒）、回傳 None、子集為 0 檔（下一項的耦合測試檔、只因掃描型測試清單加選的套件除外；掃描型測試不計入檔數）、掃描型測試清單有誤，該套件在定期全套件的暫停名單內（含暫停狀態讀不到）、定期全套件中未判定或未執行，或定期全套件已停用，該套件改跑全套件。`worktree-merge.log` 每個套件記一行 `[合併前測試] 測試子集：套件 <名> 選中 N 檔` 或 `…退回全套件（<理由>）`。
 - **耦合測試檔**：skill 套件與 scripts 只因匯入關係（`.claude/lib/` 改動、他 skill 的頂層模組改動）被加選而子集為 0 檔時，只跑該套件中直接匯入該模組（或 `lib`）的測試檔，日誌記 `選中 N 檔（子集 0 檔，改跑耦合測試檔）`。仍跑全套件的情形：套件自身有改動、hooks 套件、任一加選來源沒有耦合測試檔、`conftest.py` 或 tests 目錄的共用 helper 匯入該模組、掃描時有檔讀不到，以及上一項的其他條件。漏抓由定期全套件補償。
-- **main 定期全套件**：從上次定期全套件完成時的 head 起算，累計 4 筆合併且 heavy 名額空閒時，在 main 上跑全套件；累計 8 筆時不論是否空閒都強制排入。以脫離 session 的子程序執行，合併不等它。狀態在 `.claude/logs/merge-gate-periodic.json`；標記為執行中但 pid 已死、已是別的程序、標記無法解析，或無法比對程序且超過 4 小時時，判為殘留並重跑。手動執行：`uv run --no-project --with pyyaml .claude/skills/worktree/scripts/merge_gate.py periodic-run|periodic-status --repo <主 checkout>`。
+- **main 定期全套件**：從上次定期全套件完成時的 head 起算，累計 4 筆有效合併且 heavy 名額空閒時，在 main 上跑全套件；累計 8 筆時不論是否空閒都強制排入。只改票面、版本主日誌等豁免路徑的提交不計。以脫離 session 的子程序執行，合併不等它。狀態在 `.claude/logs/merge-gate-periodic.json`；標記為執行中但 pid 已死、已是別的程序、標記無法解析，或無法比對程序且超過 4 小時時，判為殘留並重跑。手動執行：`uv run --no-project --with pyyaml .claude/skills/worktree/scripts/merge_gate.py periodic-run|periodic-status --repo <主 checkout>`。
 - **定期全套件的沿用**：每個套件比對綠燈紀錄的 commit 與本輪 head，差異不觸及該套件（與合併重試相同的判準，lib 不收窄）時不實跑，日誌記 `[定期全套件] 套件 <名>：沿用`。紀錄來源是定期全套件實跑的綠燈與合併閘門跑全套件的綠燈（子集、只檢查改動檔不算）。暫停中、未判定、未執行、不穩定的套件一律實跑。每 2 輪（`PERIODIC_FULL_RUN_EVERY`）強制全部實跑一次，狀態檔沒有輪次計數時當輪即強制。環境變動、間歇失敗、套件讀取了選擇規則看不到的檔案，要到強制輪才會被抓到。
 - **定期全套件的分段與讓位**：hooks、scripts、`skill:ticket`、`skill:worktree` 依測試檔切成 4 段（`PERIODIC_SEGMENT_COUNTS`），每段各取一次名額，持有者命令為 `periodic-segment`；日誌記 `[定期全套件] 分段｜套件 <名>｜i/4｜N 檔`。每段啟動前有合併在排隊或持有名額時等待（日誌記「讓位給合併」），單段最多等 900 秒（`PERIODIC_YIELD_LIMIT_SECONDS`）即排入佇列，依先到先得必定輪到。排隊狀態讀不到時不讓位。段紅燈即停止後續段並整套重跑：整套紅才暫停與二分，整套綠記「不穩定」。整套執行（不分段）的情形：暫停中的套件、專案宣告取代的套件、pytest 收集規則有客製（`collect_ignore` 類 conftest、`norecursedirs`、`--ignore`）、目錄含符號連結。跨段的行程內狀態汙染抓不到；只含 `../lib/tests` 的段，失敗行的 node id 不含檔名（整套重跑的輸出有）。
 - **紅燈處置**：在上次全綠以來的合併中二分定位，暫停受影響套件，寫 `worktree-merge.log` 與 stderr，通知所屬線與主控，不自動 revert。名額等待逾時（125，測試未執行）不算紅燈，不二分、不暫停；下一輪有結果前，觸及該套件的合併改跑全套件並印 WARNING（見 `references/subcommands.md`〈無輸出卡住與未判定〉）。暫停期間，觸及暫停套件的合併一律實跑該套件全套件，綠燈才放行（修正或 revert 由此合入），之後重跑全套件綠燈即解除。

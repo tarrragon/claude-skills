@@ -8,9 +8,12 @@ worktree-remove-deliverable-check-hook 測試套件（1.2.0-W1-030 Guard A）
 
 import importlib.util
 import logging
+import ntpath
+import os
 import shlex
 import subprocess
 import sys
+import types
 from pathlib import Path
 from unittest.mock import patch
 
@@ -984,3 +987,70 @@ class TestGuardDIgnoredLoss:
         err = capsys.readouterr().err
         assert "Guard D" in err
         assert "此 worktree 沒有分支，刪掉上列檔案後重試" in err
+
+
+# ---------------------------------------------------------------------------
+# Git Bash 的 /c/ 路徑（平台替身；tarrragon/claude#159）
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def windows_stub(monkeypatch):
+    monkeypatch.setattr("lib.git_command_parse._is_windows", lambda: True)
+
+
+class TestMsysRemoveTargetExtraction:
+    def test_converted_on_windows(self, windows_stub, logger):
+        cmd = "git worktree remove --force /c/proj/wt"
+        assert hook._extract_remove_paths(cmd, logger) == ["C:/proj/wt"]
+
+    def test_regex_fallback_converted_on_windows(self, windows_stub, logger):
+        cmd = 'echo "git worktree remove --force /c/proj/wt" | sh'
+        assert hook._extract_remove_paths(cmd, logger) == ["C:/proj/wt"]
+
+    def test_dash_c_with_msys_target(self, windows_stub, monkeypatch, logger):
+        """POSIX 的 isabs("C:/…") 為假，hook 的 os.path 換成 ntpath 後只看抽取結果。"""
+        monkeypatch.setattr(hook, "os", types.SimpleNamespace(path=ntpath, getcwd=os.getcwd))
+        cmd = "git -C /c/proj worktree remove /c/proj/wt"
+        assert hook._extract_remove_paths(cmd, logger) == ["C:/proj/wt"]
+
+    def test_unchanged_on_posix(self, monkeypatch, logger):
+        monkeypatch.setattr("lib.git_command_parse._is_windows", lambda: False)
+        cmd = "git worktree remove --force /c/proj/wt"
+        assert hook._extract_remove_paths(cmd, logger) == ["/c/proj/wt"]
+
+
+# 兩種寫法分別走正常解析與正則退路
+_MSYS_FORMS = pytest.mark.parametrize("form", [
+    "git worktree remove --force /c/{name}",
+    'echo "git worktree remove --force /c/{name}" | sh',
+], ids=["parsed", "regex"])
+
+
+@pytest.mark.skipif(os.name == "nt", reason="需要名為 C: 的真實目錄")
+class TestMsysRemoveWholeHook:
+    @staticmethod
+    def _worktree(repo, name):
+        wt = repo / "C:" / name
+        _git(repo, "worktree", "add", "-q", "-b", "feat/" + name, str(wt), "main")
+        return wt
+
+    @_MSYS_FORMS
+    def test_clean_merged_passes(self, windows_stub, repo, form):
+        self._worktree(repo, "clean")
+        assert _run_main(form.format(name="clean")) == 0
+
+    @_MSYS_FORMS
+    def test_dirty_blocked_and_file_listed(self, windows_stub, repo, capsys, form):
+        (self._worktree(repo, "dirty") / "scratch.txt").write_text("unsaved\n")
+        assert _run_main(form.format(name="dirty")) == 2
+        assert "scratch.txt" in capsys.readouterr().err
+
+    @_MSYS_FORMS
+    def test_unmerged_blocked_by_guard_a(self, windows_stub, repo, capsys, form):
+        wt = self._worktree(repo, "unmerged")
+        (wt / "deliv.txt").write_text("work\n")
+        _git(wt, "add", "deliv.txt")
+        _git(wt, "commit", "-q", "-m", "deliverable")
+        assert _run_main(form.format(name="unmerged")) == 2
+        assert "Guard A" in capsys.readouterr().err

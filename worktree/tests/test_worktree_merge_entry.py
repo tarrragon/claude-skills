@@ -170,15 +170,17 @@ class TestMergeMessage:
         return git(repo, "log", "-1", "--format=%B", "main")
 
     @pytest.fixture
-    def no_ticket_cli(self, monkeypatch):
+    def no_ticket_cli(self, repo, monkeypatch):
         """--branch 帶 --ticket 會比對 where.files：替換查票與改動檔，且不得啟動 ticket 子行程。"""
+        # 沒有 skill 目錄時 run_skill_cli 在啟動子行程前就拋錯，下方 spy 觀察不到漏掉的查票
+        (repo / ".claude" / "skills" / "ticket").mkdir(parents=True)
         monkeypatch.setattr(wm, "_query_ticket_raw", lambda _t: "---\nid: x\n---\n")
         monkeypatch.setattr(wm, "_branch_changed_files", lambda _b: [])
         started = []
         real_run = subprocess.run
 
         def spy(cmd, *args, **kwargs):
-            if isinstance(cmd, (list, tuple)) and cmd and Path(str(cmd[0])).name == "ticket":
+            if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "uv" and "ticket" in cmd:
                 started.append(cmd)
             return real_run(cmd, *args, **kwargs)
         monkeypatch.setattr(subprocess, "run", spy)
