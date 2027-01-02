@@ -2,6 +2,10 @@
 
 新到舊。版號權威是 `SKILL.md` frontmatter 的 `metadata.version`，本檔首條必須與它相等；規則見 `skill-design-guide` skill 的〈版號規則：合併時才取號〉。
 
+**Version**: 2.18.2（2027-01-02）— 本版變更：
+
+- **紅燈階段寫明要跑與不跑的項目**：`tdd` 新增〈紅燈階段的執行範圍〉，只跑新增的紅燈測試、測試工具自己的測試與受影響的測試檔，不跑完整套件，也不為驗證功能而建置 App 或操作實機。`ticket` 的建票說明新增驗收條件檢查：要求建置、實機或端對端驗證時，確認該票完成後功能已存在，並寫明較輕的驗證為何證明不了（tarrragon/claude#219）。
+
 **Version**: 2.18.1（2026-12-30）— 本版變更：
 
 - **三個規則檔改為碰到符合的檔才載入**：`observability-rules`、`quality-common` 在讀寫程式碼檔時載入，`test-assertion-design-rules` 在讀寫測試檔時載入，內文不變。每回合常駐量約少 6.5k token。會觸發的動作與例外寫在 `rules/README.md`「條件載入」；第一次寫這類新檔前先 Read 對應的規則檔。
